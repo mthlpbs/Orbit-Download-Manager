@@ -17,11 +17,74 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetCursorPos, PostMessageW,
-    SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-    WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GWLP_HWNDPARENT, GetCursorPos,
+    GetForegroundWindow, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenuEx, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
+
+/// Prepare the Shell menu while Download Complete is visible. Slow third-party Shell handlers
+/// run before the user clicks, on a worker that takes focus only when the menu opens.
+pub struct PreparedFileMenu {
+    path: PathBuf,
+    sender: std::sync::mpsc::Sender<Request>,
+}
+
+impl PreparedFileMenu {
+    pub fn start(path: PathBuf) -> Result<Self, String> {
+        let (sender, receiver) = std::sync::mpsc::channel::<Request>();
+        let prepare = path.clone();
+        spawn(move || {
+            let mut prepared = Popup::prepare(HWND(null_mut()), &prepare, false).ok();
+            loop {
+                let request = match receiver.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(request) => request,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        dispatch_shell_messages();
+                        continue;
+                    }
+                };
+                let owner = request.owner();
+                // SAFETY: a plain query for an HWND that may have closed while we prepared.
+                if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(owner.0) } == 0 {
+                    continue;
+                }
+                crate::dialogs::file_menu_now(&prepare, false, |path| {
+                    let result = if request.extended {
+                        Popup::prepare(owner, path, true).and_then(|menu| menu.track(&request))
+                    } else {
+                        prepared
+                            .take()
+                            .map(Ok)
+                            .unwrap_or_else(|| Popup::prepare(owner, path, false))
+                            .and_then(|menu| menu.track(&request))
+                    };
+                    result.map_err(|error| error.to_string())
+                });
+                request.ctx.request_repaint();
+                prepared = Popup::prepare(HWND(null_mut()), &prepare, false).ok();
+            }
+        })?;
+        Ok(Self { path, sender })
+    }
+
+    pub fn matches(&self, path: &Path) -> bool {
+        self.path == path
+    }
+
+    pub fn show(
+        &self,
+        title: &str,
+        at: Option<egui::Pos2>,
+        ctx: egui::Context,
+    ) -> Result<(), String> {
+        self.sender
+            .send(Request::new(title, at, ctx)?)
+            .map_err(|error| error.to_string())
+    }
+}
 
 /// Show the file's classic Explorer menu in a Shell apartment beside the app's window.
 pub fn show_file_menu(
@@ -31,33 +94,89 @@ pub fn show_file_menu(
     at: Option<egui::Pos2>,
     ctx: egui::Context,
 ) -> Result<(), String> {
-    let owner = super::find_own_window(title).ok_or("window not found")?;
-    let mut point = windows_sys::Win32::Foundation::POINT::default();
-    // SAFETY: the coordinates are copied before starting the menu's worker.
-    let extended = unsafe {
-        if let Some(at) = at {
-            let scale = ctx.pixels_per_point();
-            point.x = (at.x * scale).round() as i32;
-            point.y = (at.y * scale).round() as i32;
-            windows_sys::Win32::Graphics::Gdi::ClientToScreen(owner, &mut point);
-        } else {
-            GetCursorPos(&mut point);
-        }
-        GetKeyState(VK_SHIFT as i32) < 0
-    };
-    let owner = owner.expose_provenance();
-    super::with_shared_input("file context menu", move |_| {
-        let owner = HWND(std::ptr::with_exposed_provenance_mut(owner));
-        let point = POINT {
-            x: point.x,
-            y: point.y,
-        };
+    let request = Request::new(title, at, ctx)?;
+    spawn(move || {
         crate::dialogs::file_menu_now(&path, moved_away, |path| {
-            Popup::show(owner, point, path, extended).map_err(|e| e.to_string())
+            Popup::prepare(request.owner(), path, request.extended)
+                .and_then(|menu| menu.track(&request))
+                .map_err(|error| error.to_string())
         });
-        ctx.request_repaint();
-        || {}
+        request.ctx.request_repaint();
     })
+}
+
+fn spawn(work: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
+        fn OleUninitialize();
+    }
+    std::thread::Builder::new()
+        .name("file context menu".into())
+        .spawn(move || {
+            // SAFETY: each new worker starts its own OLE apartment for its Shell handlers.
+            let ole = unsafe { OleInitialize(null_mut()) } >= 0;
+            work();
+            if ole {
+                // SAFETY: balances successful initialization on this same thread.
+                unsafe { OleUninitialize() };
+            }
+        })
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+fn dispatch_shell_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+    };
+    // SAFETY: the apartment drains and dispatches its own queued messages.
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+struct Request {
+    owner: usize,
+    point: (i32, i32),
+    extended: bool,
+    caller: u32,
+    ctx: egui::Context,
+}
+
+impl Request {
+    fn new(title: &str, at: Option<egui::Pos2>, ctx: egui::Context) -> Result<Self, String> {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        let owner = super::find_own_window(title).ok_or("window not found")?;
+        let mut point = windows_sys::Win32::Foundation::POINT::default();
+        // SAFETY: read the click before passing the request to another thread. The window belongs
+        // to this process and may be gone by the time the request is handled.
+        Ok(unsafe {
+            if let Some(at) = at {
+                let scale = ctx.pixels_per_point();
+                point.x = (at.x * scale).round() as i32;
+                point.y = (at.y * scale).round() as i32;
+                windows_sys::Win32::Graphics::Gdi::ClientToScreen(owner, &mut point);
+            } else {
+                GetCursorPos(&mut point);
+            }
+            Self {
+                owner: owner.expose_provenance(),
+                point: (point.x, point.y),
+                extended: GetKeyState(VK_SHIFT as i32) < 0,
+                caller: GetCurrentThreadId(),
+                ctx,
+            }
+        })
+    }
+
+    fn owner(&self) -> HWND {
+        HWND(std::ptr::with_exposed_provenance_mut(self.owner))
+    }
 }
 
 struct ItemId(*mut ITEMIDLIST);
@@ -69,7 +188,12 @@ impl Drop for ItemId {
     }
 }
 
+const FIRST: u32 = 1;
+const LAST: u32 = 0x7fff;
+
 struct Popup {
+    context: IContextMenu,
+    messages: MenuMessages,
     window: HWND,
     menu: HMENU,
 }
@@ -85,10 +209,7 @@ impl Drop for Popup {
 }
 
 impl Popup {
-    fn show(owner: HWND, point: POINT, path: &Path, extended: bool) -> windows::core::Result<()> {
-        const FIRST: u32 = 1;
-        const LAST: u32 = 0x7fff;
-
+    fn prepare(owner: HWND, path: &Path, extended: bool) -> windows::core::Result<Self> {
         let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut item = ItemId(null_mut());
         // SAFETY: this worker has a Shell apartment. The path, PIDLs and COM objects
@@ -109,8 +230,8 @@ impl Popup {
                 class.as_ptr(),
                 null(),
                 WS_POPUP,
-                point.x,
-                point.y,
+                0,
+                0,
                 0,
                 0,
                 owner.0,
@@ -122,7 +243,12 @@ impl Popup {
         if window.is_null() {
             return Err(windows::core::Error::from_thread());
         }
-        let popup = Popup {
+        let popup = Self {
+            messages: MenuMessages {
+                with_result: context.cast::<IContextMenu3>().ok(),
+                without_result: context.cast::<IContextMenu2>().ok(),
+            },
+            context,
             window: HWND(window),
             // SAFETY: creates a menu owned by this worker.
             menu: HMENU(unsafe { CreatePopupMenu() }),
@@ -134,31 +260,52 @@ impl Popup {
         if extended {
             flags |= CMF_EXTENDEDVERBS;
         }
-        let messages = MenuMessages {
-            with_result: context.cast::<IContextMenu3>().ok(),
-            without_result: context.cast::<IContextMenu2>().ok(),
-        };
-        // SAFETY: the subclass borrows messages only in the menu loop on this thread.
-        // Always remove it before leaving this scope.
-        let command = unsafe {
-            context
+        // SAFETY: the menu and its extension handlers live in this apartment.
+        unsafe {
+            popup
+                .context
                 .QueryContextMenu(popup.menu, 0, FIRST, LAST, flags)
-                .ok()?;
-            let data = std::ptr::from_ref(&messages).expose_provenance();
-            if SetWindowSubclass(window, Some(menu_messages), 1, data) == 0 {
+                .ok()?
+        };
+        Ok(popup)
+    }
+
+    fn track(&self, request: &Request) -> windows::core::Result<()> {
+        use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        let owner = request.owner();
+        let point = POINT {
+            x: request.point.0,
+            y: request.point.1,
+        };
+        // SAFETY: the subclass borrows messages only during the menu loop on this thread.
+        // Activate the popup owner on this thread so Escape is handled by the menu loop.
+        let command = unsafe {
+            let data = std::ptr::from_ref(&self.messages).expose_provenance();
+            if SetWindowSubclass(self.window.0, Some(menu_messages), 1, data) == 0 {
                 return Err(windows::core::Error::from_thread());
             }
-            SetForegroundWindow(owner.0);
+            let thread = GetCurrentThreadId();
+            let attached = AttachThreadInput(thread, request.caller, 1) != 0;
+            SetWindowLongPtrW(self.window.0, GWLP_HWNDPARENT, owner.0 as isize);
+            ShowWindow(self.window.0, SW_SHOWNOACTIVATE);
+            SetForegroundWindow(self.window.0);
+            if attached {
+                AttachThreadInput(thread, request.caller, 0);
+            }
             let command = TrackPopupMenuEx(
-                popup.menu.0,
+                self.menu.0,
                 TPM_RETURNCMD | TPM_RIGHTBUTTON,
                 point.x,
                 point.y,
-                window,
+                self.window.0,
                 null(),
             ) as u32;
-            RemoveWindowSubclass(window, Some(menu_messages), 1);
-            PostMessageW(owner.0, WM_NULL, 0, 0);
+            RemoveWindowSubclass(self.window.0, Some(menu_messages), 1);
+            PostMessageW(self.window.0, WM_NULL, 0, 0);
+            if GetForegroundWindow() == self.window.0 {
+                SetForegroundWindow(owner.0);
+            }
+            ShowWindow(self.window.0, SW_HIDE);
             command
         };
         if (FIRST..=LAST).contains(&command) {
@@ -174,7 +321,8 @@ impl Popup {
             };
             // SAFETY: the extended structure has the CommandInfo prefix and reports its size.
             unsafe {
-                context.InvokeCommand(std::ptr::from_ref(&invoke).cast::<CMINVOKECOMMANDINFO>())?
+                self.context
+                    .InvokeCommand(std::ptr::from_ref(&invoke).cast::<CMINVOKECOMMANDINFO>())?
             };
         }
         Ok(())

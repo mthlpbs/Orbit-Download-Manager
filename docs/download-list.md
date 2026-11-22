@@ -41,13 +41,16 @@ branches and the category or queue you were looking at.
   in the same menu puts them back as they first were.
 
 ODM remembers the columns, their widths and the sort order.
+**Upload speed**, **Peers**, and **Share ratio** appear when the list shows a direct BitTorrent
+download. An empty list shows its empty state without column headers.
 
 ## Filters
 
 Each column title has a faint funnel. Click it to filter the list by that column:
 
 - **Source**, **Q** and **Status** offer a few values to tick, such as only **Error** under **Status**, or only **Not in a queue** under **Q**.
-- The other columns take text: type a word, and only rows whose cell contains it stay.
+- The other columns take text. Type a word to keep rows whose cell contains it. Filters on torrent
+  statistics apply only to direct BitTorrent downloads.
 
 A filtered column's funnel turns blue. To remove every filter, right-click a column title and choose **Clear all filters**. Filters last until you close ODM.
 
@@ -146,14 +149,11 @@ Typing the start of a name while the list has the focus jumps to the first downl
 
 ## Deleting downloads
 
-Select one or more downloads and press **Delete**, click **Delete** on the toolbar, or choose **File → Remove**. ODM asks first:
+Select one or more downloads and press **Delete**, click **Delete** on the toolbar, or choose **Remove** to clear their history entries and keep their files.
 
-- **Also delete the file from disk** — tick it to delete the files too. For an unfinished download, this deletes the part downloaded so far. Leave it unticked to take the downloads off the list and keep the files.
-- **Don't show this dialog again** — ODM stops asking and does what you answered this time. To be asked again, tick **Options → General → Confirm before deleting downloads**.
+Choose **Remove with files** or press **Shift+Delete** to remove the entries and delete the files. Its confirmation includes **Also delete the file from disk**, checked by default. Clear it to keep the files. For an unfinished download, file removal deletes the saved partial data.
 
-Click **Yes** to delete, or **No** to keep everything.
-
-**Shift+Delete** opens the same question with **Also delete the file from disk** already ticked, for that time only. After a plain **Delete**, ODM remembers your answer and ticks the box the same way next time.
+Click **Yes** to confirm or **No** to cancel. **Don't show this dialog again** skips future confirmations. Use **Options → General → Confirm before deleting downloads** to restore them.
 
 After deleting, the next download in the list is selected, so you can press **Delete** again.
 
@@ -161,8 +161,7 @@ A download that is running isn't deleted. Stop it first.
 
 **Delete Completed** on the toolbar (or **Downloads → Delete All Completed**) removes every finished download from the list, with the same question.
 
-![Confirm deletion of downloads, with Also delete the file from disk](images/help/delete-confirm.webp)
-*Tick Also delete the file from disk only if you want the file gone too.*
+![Remove with files confirmation](images/help/delete-confirm.webp)
 
 ## Next steps
 

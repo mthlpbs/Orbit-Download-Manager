@@ -98,6 +98,7 @@
     video_busy: "Orbit Download Manager is busy with other videos",
     video_queued: "Added to the queue",
     video_failed_lookup: "Could not look it up",
+    video_instagram_timeout: "Instagram did not respond in time. Retry while this video is playing.",
     video_tab_video: "Video",
     video_tab_audio: "Audio",
   };
@@ -116,6 +117,7 @@
   };
   const host = location.hostname;
   const onYouTube = /(^|\.)youtube\.com$/.test(host);
+  const onInstagram = /(^|\.)instagram\.com$/.test(host);
   // The address the app looks the video up by — the video's, not the page's. Most pages that play
   // a video are not the video's page: YouTube's home, a search, a channel or a playlist carries a
   // list in its address ("recommended", the results, the channel's videos), and yt-dlp reads such
@@ -664,7 +666,8 @@
         for (const { u, a, time } of linksIn(node)) {
           if (!inNestedPost(a, node)) add(u, time || a === node);
         }
-        add(linkTo(node.getAttribute?.("data-permalink") || node.getAttribute?.("itemid")), true);
+        add(linkTo(node.getAttribute?.("data-permalink") || node.getAttribute?.("data-post-url") ||
+          node.getAttribute?.("itemid")), true);
         const code = node.getAttribute?.("data-shortcode");
         if (!sure.size && /^[\w-]{5,}$/.test(code || "")) sure.set(code, `https://www.instagram.com/p/${code}/`);
         return { sure, maybe };
@@ -960,6 +963,7 @@
   let pointer = { x: -1, y: -1 };
   let awaitingPointer = false;
   let menuOpen = false;
+  let menuTarget = null;
   let menuAbove = null;
   let dragging = null;
   let busy = false;
@@ -1271,7 +1275,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
     cookies.checked = enabled;
     looks.clear();
     if (menuOpen && video) {
-      startLook(describeNow(video), true);
+      startLook(menuTarget, true);
       fillMenu();
     }
   }
@@ -1313,7 +1317,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   // What the button sends for a video, and its look-up's key: what it plays (its blob:) when
   // nothing names it (#1092: what the tab played for it may still be offered); none without that.
   const lookKey = (d) => {
-    if (d.url === null) return d.blob ? `played ${d.blob}` : null;
+    if (d.url === null) return d.blob || d.poster ? `played ${d.blob || d.poster}` : null;
     return `${d.url} ${d.src || d.fallbackSrc || (d.post && d.blob) || ""}`;
   };
   // What download sends for the video now ({v, d, key}), kept a moment (the DOM walk is not free).
@@ -1332,6 +1336,96 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
     if (c.d.src && !STREAM.test(c.d.src)) return { file: true, height: c.v.videoHeight || 0, ext: fileType(c.d.src) };
     return (c.key && looks.get(c.key)) || null;
   }
+
+  function instagramCdn(url) {
+    return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+      /(^|\.)(cdninstagram\.com|fbcdn\.net)$/i.test(url.hostname);
+  }
+
+  // Instagram already sends progressive versions alongside the player's split DASH tracks.
+  // A poster identifies the selected item even in a carousel with a shared post address.
+  function instagramEmbedded(address) {
+    const poster = linkTo(address);
+    if (!poster || !instagramCdn(poster)) return "";
+    const fileName = poster.pathname.split("/").at(-1);
+    if (!fileName) return "";
+    const posterKey = (value) => {
+      const url = typeof value === "string" ? linkTo(value) : null;
+      return url && instagramCdn(url) ? url.pathname : null;
+    };
+    const scripts = [...document.querySelectorAll('script[type="application/json"]')];
+    for (const script of scripts) {
+      const text = script.textContent;
+      if (text.length > 2_000_000 || !text.includes(fileName) || !/"video_(?:versions|url)"/.test(text)) continue;
+      let data;
+      try { data = JSON.parse(text); } catch { continue; }
+      const stack = [data];
+      while (stack.length) {
+        const item = stack.pop();
+        if (!item || typeof item !== "object") continue;
+        const versions = Array.isArray(item.video_versions) ? item.video_versions : [];
+        const images = item.image_versions2?.candidates;
+        if ((item.video_url || versions.length) &&
+            [item.display_url, item.thumbnail_src, ...(Array.isArray(images) ? images.map((i) => i?.url) : [])]
+              .some((url) => posterKey(url) === poster.pathname)) {
+          const choices = [...versions, { url: item.video_url }].filter((i) => {
+            const url = linkTo(i?.url);
+            return url && instagramCdn(url);
+          });
+          choices.sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0));
+          if (choices.length) return linkTo(choices[0].url).href;
+        }
+        for (const child of Object.values(item)) if (child && typeof child === "object") stack.push(child);
+      }
+    }
+    return "";
+  }
+
+  // Use the browser's connection for a post already identified by the player or its card.
+  // A standalone reel can use its Open Graph file. A post with several slides needs a poster match.
+  async function instagramPostFile(c, enabled) {
+    const post = linkTo(c.d.url);
+    const match = post && INSTAGRAM_POST.exec(post.pathname);
+    if (!match || siteName(post.hostname) !== "instagram.com") return "";
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 4200);
+    try {
+      const response = await fetch(new URL(post.pathname, location.origin), {
+        credentials: enabled ? "same-origin" : "omit",
+        signal: abort.signal,
+        redirect: "error",
+      });
+      if (!response.ok || !/^text\/html\b/i.test(response.headers.get("content-type") || "")) return "";
+      const html = (await response.text()).split(/<\/head\s*>/i, 1)[0];
+      const metadata = new Map();
+      for (const tag of html.matchAll(/<meta\s+([^>]+)>/gi)) {
+        const attributes = new Map();
+        for (const field of tag[1].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+          attributes.set(field[1].toLowerCase(), field[2] ?? field[3]);
+        }
+        const content = attributes.get("content");
+        const property = attributes.get("property");
+        if (property && content && !metadata.has(property)) {
+          metadata.set(property, content.replace(/&amp;|&#(?:38|x26);/gi, "&"));
+        }
+      }
+      const meta = (name) => metadata.get(name);
+      const canonical = linkTo(meta("og:url"));
+      if (!canonical || siteName(canonical.hostname) !== "instagram.com" ||
+          INSTAGRAM_POST.exec(canonical.pathname)?.[2] !== match[2]) return "";
+      const reel = match[1].startsWith("reel");
+      const poster = linkTo(c.d.poster);
+      const thumb = linkTo(meta("og:image"));
+      if (!reel && (!poster || !thumb || !instagramCdn(poster) || !instagramCdn(thumb) ||
+          poster.pathname !== thumb.pathname)) return "";
+      const file = linkTo(meta("og:video:secure_url") || meta("og:video:url") || meta("og:video"));
+      return file && instagramCdn(file) && /\.mp4$/i.test(file.pathname) ? file.href : "";
+    } catch {
+      return "";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   // A look-up worth keeping: one under way, or one that found the video (and wasn't picked from:
   // the app forgets a look-up once a quality is taken from it).
   const usable = (l) =>
@@ -1343,13 +1437,14 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   // look-ups running, #1053) is asked again rather than kept.
   function startLook(c, byUser = false) {
     if (!c || !c.key || c.d.drm || (c.d.src && !STREAM.test(c.d.src))) return null;
+    if (onInstagram && !byUser) return null;
     const kept = looks.get(c.key);
     if (usable(kept) && !(byUser && kept.state === "busy")) return kept;
     const og = location.href === landedAt ? document.querySelector('meta[property="og:title"]')?.content : "";
     const asked = { src: c.d.src, title: c.d.title ?? (og || document.title || "").trim(), url: c.d.url, at: c.d.at, useSiteCookies };
     const l = { state: "pending", at: Date.now(), href: location.href, asked };
     looks.set(c.key, l);
-    const alive = () => looks.get(c.key) === l && location.href === l.href;
+    const alive = () => looks.get(c.key) === l && (location.href === l.href || menuTarget === c);
     // A look-up (`more`: #1092's stream the tab played, in place of the page's) followed until
     // `end`: the background's first answer and the state it came to.
     const lookUp = async (more, end) => {
@@ -1368,13 +1463,28 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
       return { r, s };
     };
     l.done = (async () => {
-      const { r, s: found } = await lookUp({}, l.at + LOOKUP_MS);
+      const fromInstagram = onInstagram
+        ? c.d.fallbackSrc || instagramEmbedded(c.d.poster)
+        : "";
+      // Prefer the selected player's own file or a file the tab matched to it over a fresh
+      // extractor connection. Remember the selected player while the answer is pending.
+      const canAskPlayed = onInstagram && c.d.blob && c.v.duration > 0;
+      const browserMedia = (fromInstagram || canAskPlayed)
+        ? await playedLook(c.v, lookUp, alive, fromInstagram, 4000)
+        : null;
+      const browserPost = onInstagram && !browserMedia?.file && alive()
+        ? await instagramPostFile(c, asked.useSiteCookies)
+        : "";
+      const local = browserMedia?.file ? browserMedia
+        : browserPost ? await playedLook(c.v, lookUp, alive, browserPost) : null;
+      const { r, s: found } = local ? { r: null, s: local }
+        : alive() ? await lookUp({}, l.at + LOOKUP_MS) : { r: null, s: { state: "gone" } };
       if (r && r.show) l.show = String(r.show);
       if (r && r.post) l.post = String(r.post);
       let s = found;
       // A feed post can be a carousel, or its extractor can fail even though the browser
       // is playing the selected video. Try that player's source, then the tab's matched media.
-      if (!c.d.thumbnail && (playedWanted(s) || (c.d.post && s.state === "list")) && alive()) {
+      if (!local && !c.d.thumbnail && (playedWanted(s) || (c.d.post && s.state === "list")) && alive()) {
         const sameMedia = () => alive() && c.v.isConnected && videoPage(c.v) === c.d.url &&
           (!c.d.blob || c.v.currentSrc === c.d.blob);
         const p = c.d.fallbackSrc || sameMedia()
@@ -1386,8 +1496,11 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
           s = { reason: undefined, message: undefined, notice: undefined, ...p };
         }
       }
+      if (onInstagram && s.state === "failed" && /timed? out|timeout|curl:\s*\(28\)/i.test(s.message || "")) {
+        s = { ...s, message: t("video_instagram_timeout") };
+      }
       Object.assign(l, s, { at: Date.now() });
-      if (alive() && current && current.key === c.key) {
+      if (alive() && (menuTarget?.key === c.key || current?.key === c.key)) {
         render();
         if (menuOpen) fillMenu();
       }
@@ -1422,10 +1535,10 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   // its turn (its qualities); "several" when more than one fits and none is clearly this one (said,
   // never guessed). `played`: what it is, for the window too. Null: nothing fits. `lookUp`:
   // startLook's.
-  async function playedLook(v, lookUp, alive, src) {
+  async function playedLook(v, lookUp, alive, src, timeout = LOOKUP_MS) {
     const r = src
       ? { played: { url: src, stream: STREAM.test(src), ext: fileType(src) } }
-      : await within(send({ type: "video-played", ...playedFacts(v) }), LOOKUP_MS);
+      : await within(send({ type: "video-played", ...playedFacts(v) }), timeout);
     if (r && Number(r.several) > 0) return { state: "several" };
     const p = r && r.played;
     if (!p || typeof p.url !== "string" || !/^https?:/i.test(p.url) || !alive()) return null;
@@ -1515,7 +1628,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   }
 
   function render() {
-    const c = video ? describeNow(video) : null;
+    const c = menuTarget || (video ? describeNow(video) : null);
     const look = lookOf(c);
     const state = status ? status.state : c && c.d.drm ? "drm" : look && look.state === "pending" ? "looking" : "ready";
     pill.dataset.state = state;
@@ -1833,8 +1946,16 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 
   function position() {
     if (!video) return;
+    if (menuOpen && pinned && (!video.isConnected || !eligible(video))) {
+      placeMenu(pinned, pill.offsetHeight || BUTTON_SIZE);
+      return true;
+    }
     const { r, w, h, miniplayer, roomX, roomY, insetX, insetY } = rects();
-    if (r.width < w || r.height < h) return false;
+    if (r.width < w || r.height < h) {
+      if (!menuOpen || !pinned) return false;
+      placeMenu(pinned, h);
+      return true;
+    }
     // A hover preview may shrink as the pointer moves onto Orbit. Keep the anchor during
     // that change only while the entire button still fits in the same visible player.
     const pinLeft = pinned && pinned.left + (pinned.w - w) * pinned.at.x;
@@ -1945,7 +2066,10 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
     // can't hold it: then it hides).
     const fs = document.fullscreenElement;
     const parent = fs && fs !== video && fs.contains(video) ? fs : document.documentElement;
-    if (root.parentNode !== parent) parent.appendChild(root);
+    if (root.parentNode !== parent) {
+      if (root.isConnected && parent.moveBefore) parent.moveBefore(root, null);
+      else parent.appendChild(root);
+    }
     return !(fs && (fs === video || !fs.contains(video)));
   }
 
@@ -2030,6 +2154,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
       drm: Boolean(v.mediaKeys),
       src: post ? "" : file,
       fallbackSrc: post ? file : "",
+      poster: onInstagram ? v.poster : "",
       post,
       // What a player fed by the page plays (a MediaSource's blob:): one per video it plays.
       blob: /^blob:/i.test(v.currentSrc || "") ? v.currentSrc : "",
@@ -2058,6 +2183,11 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
         current.d.url !== youtubeThumbnailUrl(video)) return hide(true);
     const onButton = root.matches(":hover");
     if (!video.isConnected || !eligible(video)) {
+      if (menuOpen && pinned) {
+        position();
+        raf = requestAnimationFrame(tick);
+        return;
+      }
       if (!held && lastRect && !isDismissed(video)) held = hold();
       const r = held && held.r;
       const over =
@@ -2203,11 +2333,12 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
     if (busy || !video) return;
     busy = true;
     try {
+      const chosen = menuTarget;
       closeMenu();
       tipOff();
       // Asked now, not kept: one <video> plays many videos at the same address (a feed's
       // previews). A video gone from under the button: what it played then (#503).
-      const d = held ? held.d : describe(video, video.getBoundingClientRect());
+      const d = chosen?.d || (held ? held.d : describe(video, video.getBoundingClientRect()));
       if (d.thumbnail && (!d.url || d.url !== current?.d.url)) return hide(true);
       // Encrypted (DRM): no tool can save it; it says so rather than send it.
       if (d.drm) return render();
@@ -2330,7 +2461,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   const expanded = { video: false, audio: false };
 
   function fillMenu() {
-    const c = video ? describeNow(video) : null;
+    const c = menuTarget || (video ? describeNow(video) : null);
     const look = lookOf(c);
     const site = host.replace(/^www\./, "");
     $(".mh .t").textContent = String((look && look.title) || c?.d.title || document.title || "").slice(0, 200);
@@ -2366,6 +2497,14 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
       // What the look-up came to, in its words; the window does the rest.
       const a = lookupAction(look, t);
       if (a.act === "say" || a.act === "flash") say(a.text, a.detail);
+      if (onInstagram && ["failed", "feed", "several", "late", "gone"].includes(look.state)) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "act";
+        retry.dataset.retryLookup = "";
+        retry.textContent = t("video_retry");
+        rows.append(retry);
+      }
       tell(noticeOf(look));
     }
     rows.hidden = !rows.childElementCount;
@@ -2489,11 +2628,9 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   }
 
   function openMenu() {
-    if (pill.classList.contains("bare")) return;
+    if (!video || pill.classList.contains("bare")) return;
     tipOff();
-    // Its look-up, when none was asked yet (the menu opened at once), or asked again when the app
-    // was too busy for it before.
-    if (video) startLook(describeNow(video), true);
+    menuTarget = describeNow(video);
     panelLook = null;
     menuOpen = true;
     menu.classList.add("open");
@@ -2501,8 +2638,9 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
     pill.style.width = `${pill.offsetWidth}px`;
     more.setAttribute("aria-expanded", "true");
     lastMove = Date.now();
+    startLook(menuTarget, true);
     fillMenu();
-    (rows.querySelector(".sel") || panelClose).focus();
+    (rows.querySelector(".sel") || panelClose).focus({ preventScroll: true });
   }
 
   function closeMenu() {
@@ -2510,6 +2648,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
     const back = menu.contains(shadow.activeElement) || extras.contains(shadow.activeElement);
     closeExtras(false);
     menuOpen = false;
+    menuTarget = null;
     menuAbove = null;
     menu.classList.remove("open");
     more.setAttribute("aria-expanded", "false");
@@ -2537,6 +2676,13 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
     const button = e.target.closest("button");
     if (!button) return;
     if (button === panelClose) return closeMenu();
+    if (button.dataset.retryLookup !== undefined && menuTarget) {
+      looks.delete(menuTarget.key);
+      startLook(menuTarget, true);
+      fillMenu();
+      panelClose.focus({ preventScroll: true });
+      return;
+    }
     if (button === confirm) {
       return confirm.dataset.choice === "file" ? download() : download({ choice: Number(confirm.dataset.choice) });
     }
@@ -2742,6 +2888,9 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   }
 
   function onPageScroll(e) {
+    // A single-page feed may scroll while it replaces or relays out the player.
+    // Keep an explicitly opened picker anchored. A user's wheel outside it dismisses below.
+    if (menuOpen) return;
     const target = e.target;
     if (target === document || target === document.scrollingElement || target === globalThis) {
       dismissForScroll();

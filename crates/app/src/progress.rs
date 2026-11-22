@@ -1,17 +1,17 @@
-//! The per-download progress dialog, painted to IDM 6.42's pixels
-//! (notes/ui-spec/progress-dialog.md). Coordinates are client pixels from the spec.
+//! The per-download progress dialog and its transfer, connection and torrent views.
 
 use egui::{Color32, Pos2, Ui, ViewportId, vec2};
 use odm_engine::Snapshot;
 use odm_engine::download::ConnStatus;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::dialogs::display_path;
 use crate::model::{self, Item, Status, size3};
-// Laid out in English pixels: `fill` and `px` make each one where it is on screen (bars fill
+// Laid out in English pixels: `fill` and `r` make each one where it is on screen (bars fill
 // from the right in a right-to-left interface), `text` starts at an English pen.
-use crate::winui::{self, ButtonKind, fill_l as fill, px_l as px, r, text};
+use crate::winui::{self, ButtonKind, fill_l as fill, r, text};
 
-use crate::winui::caption::CaptionButton;
+use crate::winui::caption::{CaptionButton, CaptionMark};
 
 /// The drawn title bar's height (#63): Windows only, where the frame is ours
 /// (win32::progress_frame); Linux and macOS keep the system's decorations, which take no buttons
@@ -22,8 +22,8 @@ const TITLE_H: f32 = if cfg!(windows) {
     0.0
 };
 
-/// Extra height added to the top tab pane for the deferred Rename row on Download status.
-const RENAME_DROP: f32 = 28.0;
+/// Extra room for the server and resume information below the transfer metrics.
+const PANE_EXTRA: f32 = 8.0;
 
 /// The frame applied to a progress window (Windows): its client size, pixels per point × 1000
 /// and its system menu's "Hide to the notification area" (translated, when there is one).
@@ -56,24 +56,6 @@ fn caption_buttons(tray: bool) -> Vec<(CaptionButton, bool)> {
         b.push((CaptionButton::ToTray, true));
     }
     b
-}
-
-/// The title bar where it's ours (Windows), `width` points wide at `o`; the button pressed. Where
-/// its buttons and icon are goes to the window's hit test (win32::set_caption_hits), in client
-/// pixels, each frame (`hwnd`: the window, once its frame is applied).
-fn draw_caption(
-    ui: &mut Ui,
-    o: Pos2,
-    width: f32,
-    title: &str,
-    buttons: &[(CaptionButton, bool)],
-    hwnd: Option<isize>,
-) -> Option<CaptionButton> {
-    if !cfg!(windows) {
-        return None;
-    }
-    // The one drawn title bar of every window (dialogs.rs), with its hit test.
-    crate::dialogs::drawn_title(ui, o, width, title, buttons, hwnd)
 }
 
 /// A greyed label (the limits' captions while off).
@@ -138,12 +120,9 @@ enum TTab {
 /// Why "Hang up modem when done" is greyed off Windows.
 pub const NO_DIAL_UP: &str = crate::i18n::mark("This system has no dial-up connections to hang up");
 
-/// The window's frames while its bar glides ([`Glide`]): as often as the bar moves a pixel, 25 a
-/// second at most, only while its download runs and its figures move ([`glide_frame`]).
-const GLIDE_FRAME: std::time::Duration = std::time::Duration::from_millis(40);
-/// The same while ODM's main window is shown: each frame draws it again too, about three times a
-/// progress window's work (measured: 25 a second then took 5 % of a core more, 12.5 half that).
-const GLIDE_FRAME_MAIN: std::time::Duration = std::time::Duration::from_millis(80);
+/// Extra frames are capped because an immediate viewport also repaints the main window.
+const GLIDE_FRAME: std::time::Duration = std::time::Duration::from_millis(25);
+const GLIDE_FRAME_MAIN: std::time::Duration = std::time::Duration::from_millis(40);
 /// The app's own frames while a download runs (app.rs): a bar slower than a pixel in this long
 /// needs no frames of its own.
 const APP_FRAME: f64 = 0.25;
@@ -196,13 +175,12 @@ struct Drawn {
 }
 
 /// When the progress window wants its next frame while its bar moves at `rate` bytes a second
-/// of `total`, on a screen of `ppp` pixels a point: when the bar has moved a pixel, 25 frames a
-/// second at most (12.5 while the main window is shown, `main`); none when it moves less than a
-/// pixel between the app's own frames (a slow download, an unknown size, a bar standing still).
+/// of `total`, on a screen of `ppp` pixels a point: when an edge has moved half a pixel, unless
+/// the app's own frames already suffice.
 fn glide_frame(rate: f64, total: Option<u64>, ppp: f32, main: bool) -> Option<std::time::Duration> {
     let total = total.filter(|t| *t > 0)? as f64;
     let pixels = rate / total * BAR_WIDTH * f64::from(ppp);
-    let every = 1.0 / pixels;
+    let every = 0.5 / pixels;
     let cap = if main { GLIDE_FRAME_MAIN } else { GLIDE_FRAME };
     (pixels > 0.0 && every < APP_FRAME).then(|| std::time::Duration::from_secs_f64(every).max(cap))
 }
@@ -255,7 +233,12 @@ impl Glide {
             let done_f = done as f64;
             self.from_done = drawn.min(done_f);
             self.span = ((now - self.at) * GLIDE_SLACK).clamp(GLIDE_MIN, GLIDE_MAX);
-            self.rate = (done_f - self.from_done) / self.span;
+            let movement = segments
+                .iter()
+                .zip(&self.from_segments)
+                .map(|(&(_, done), &from)| done as f64 - from)
+                .fold(done_f - self.from_done, f64::max);
+            self.rate = movement / self.span;
             self.at = now;
             self.done = done;
             self.segments = segments.to_vec();
@@ -334,24 +317,7 @@ pub struct Progress {
     force: bool,
     /// The bar and the segment map between figures.
     glide: Glide,
-    /// Deferred rename on Download status: initialised from `Item::rename_on_complete`, saved
-    /// by clicking Confirm, pressing Enter, or leaving the box idle for 3 seconds.
-    rename_init: bool,
-    rename_text: String,
-    rename_saved: Option<String>,
-    rename_edited_at: Option<std::time::Instant>,
-    rename_show_saved: bool,
-    pending_rename: Option<Option<String>>,
-    /// Translated reason key when deferred rename is unavailable for this download (shared or
-    /// save folder, split archive volume, or single-file torrent).
-    pub rename_disabled_reason: Option<&'static str>,
-    /// In-memory state stamp for `rename_disabled_reason`, so disk checks run only when the
-    /// window opens, when a download completes, or when list/folder settings change.
-    pub rename_guard_stamp: Option<u64>,
-    /// Those disk checks, under way off the window's thread for a newer stamp (#743): a folder
-    /// on a sleeping drive or a network share can take seconds to answer. The reason shown
-    /// stays the last one meanwhile (the rename is checked again when it is carried out).
-    pub rename_guard: Option<(u64, crate::launch::Asked<u64, Option<&'static str>>)>,
+    animate: bool,
 }
 
 pub enum Action {
@@ -372,8 +338,6 @@ pub enum Action {
         all: bool,
         size: u64,
     },
-    /// Set or clear the deferred rename (`Item::rename_on_complete`).
-    Rename(Option<String>),
     /// Close the dialog, keep downloading.
     Close,
     /// Hide the dialog in the notification area, keep downloading (#63).
@@ -381,13 +345,12 @@ pub enum Action {
 }
 
 impl Progress {
-    /// `show_complete`: Options' "Show download complete dialog", this file's first state.
-    pub fn new(id: u64, show_complete: bool) -> Self {
+    pub fn new(id: u64, settings: &crate::settings::Settings) -> Self {
         Progress {
             id,
             #[cfg(windows)]
             taskbar: crate::win32::TaskbarProgress::new(),
-            details: true,
+            details: settings.show_progress_details,
             tab: Tab::Status,
             hidden_tabs: Vec::new(),
             ttab: TTab::Files,
@@ -400,7 +363,7 @@ impl Progress {
             up_kb: "50".into(),
             pending_upload: None,
             pending_choose: None,
-            show_complete,
+            show_complete: settings.show_complete,
             keep_sharing: false,
             host: None,
             hidden: false,
@@ -414,16 +377,18 @@ impl Progress {
             turn_off: 0,
             force: false,
             glide: Glide::default(),
-            rename_init: false,
-            rename_text: String::new(),
-            rename_saved: None,
-            rename_edited_at: None,
-            rename_show_saved: false,
-            pending_rename: None,
-            rename_disabled_reason: None,
-            rename_guard_stamp: None,
-            rename_guard: None,
+            animate: {
+                #[cfg(windows)]
+                let enabled = crate::win32::client_area_animation();
+                #[cfg(not(windows))]
+                let enabled = true;
+                enabled
+            },
         }
+    }
+
+    pub fn shows_details(&self) -> bool {
+        self.details
     }
 
     /// Updated by the clock too, while the main window is minimized and draws no UI.
@@ -441,76 +406,6 @@ impl Progress {
                 .data(|d| d.get_temp::<Framed>(key.with("framed")))
                 .as_ref()
                 != Some(want)
-    }
-
-    fn status_drop(&self) -> f32 {
-        let _ = self;
-        RENAME_DROP
-    }
-
-    /// Synchronise the Rename box from `item.rename_on_complete` on first display and whenever
-    /// `item` changes while idle.
-    pub fn sync_rename_from_item(&mut self, item: &Item) {
-        let idle = self.rename_edited_at.is_none() && self.pending_rename.is_none();
-        if !self.rename_init || (idle && self.rename_saved != item.rename_on_complete) {
-            self.rename_init = true;
-            self.rename_saved = item.rename_on_complete.clone();
-            self.rename_text = item.rename_on_complete.clone().unwrap_or_default();
-            self.rename_show_saved = self.rename_saved.is_some();
-        }
-    }
-
-    fn commit_rename(&mut self, norm: Option<String>) {
-        self.rename_saved = norm.clone();
-        self.rename_edited_at = None;
-        self.rename_show_saved = norm.is_some();
-        self.pending_rename = Some(norm);
-    }
-
-    fn on_rename_text_changed(&mut self, now: std::time::Instant) {
-        match crate::deferred_rename::validate_name(&self.rename_text) {
-            Ok(norm) => {
-                if norm == self.rename_saved {
-                    self.rename_edited_at = None;
-                    self.rename_show_saved = self.rename_saved.is_some();
-                } else {
-                    self.rename_show_saved = false;
-                    self.rename_edited_at = Some(now);
-                }
-            }
-            Err(_) => {
-                self.rename_show_saved = false;
-                self.rename_edited_at = None;
-            }
-        }
-    }
-
-    /// Check whether the 3-second idle auto-save timer has elapsed; returns the remaining wait if
-    /// still counting down so the UI schedules a repaint.
-    fn poll_rename_autosave(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
-        let edited_at = self.rename_edited_at?;
-        let Ok(norm) = crate::deferred_rename::validate_name(&self.rename_text) else {
-            self.rename_edited_at = None;
-            return None;
-        };
-        if norm == self.rename_saved {
-            self.rename_edited_at = None;
-            self.rename_show_saved = self.rename_saved.is_some();
-            return None;
-        }
-        let elapsed = now.saturating_duration_since(edited_at);
-        if elapsed >= crate::deferred_rename::AUTOSAVE_DELAY {
-            self.commit_rename(norm);
-            None
-        } else {
-            Some(crate::deferred_rename::AUTOSAVE_DELAY - elapsed)
-        }
-    }
-
-    /// Flush any rename that was already confirmed (Confirm, Enter, assistive input, or the
-    /// 3-second idle auto-save); half-typed unconfirmed text is never applied.
-    pub fn take_confirmed_rename(&mut self) -> Option<Option<String>> {
-        self.pending_rename.take()
     }
 
     pub fn show(&mut self, ctx: &egui::Context, item: &Item, snap: Option<&Snapshot>) -> Action {
@@ -531,7 +426,7 @@ impl Progress {
             ctx.input(|i| i.time),
             item.downloaded,
             &segments,
-            item.status == Status::Complete,
+            item.status != Status::Downloading || !self.animate,
         );
         // Never past the fraction: a video's bar holds short of the end until it is finished,
         // as its percentage does ([`Item::fraction`]); no size, no fill.
@@ -539,11 +434,14 @@ impl Progress {
             (Some(f), Some(t)) => (drawn.done / t as f64).clamp(0.0, 1.0).min(f),
             _ => 0.0,
         };
-        let drop = self.status_drop();
+        let expanded = [
+            548.0,
+            if item.torrent.is_some() { 412.0 } else { 468.0 } + PANE_EXTRA + torrent_drop(item),
+        ];
         let body = if self.details {
-            [548.0, 412.0 + drop + torrent_drop(item)]
+            expanded
         } else {
-            [548.0, 241.0 + drop]
+            [548.0, 241.0 + PANE_EXTRA]
         };
         // Windows: the title bar is ours (#63), drawn in the client above IDM's layout, so the
         // hide button sits in it, left of Minimize, as in IDM. Elsewhere the system draws it.
@@ -586,7 +484,7 @@ impl Progress {
             .with_resizable(cfg!(windows))
             .with_icon(crate::app_icon())
             .with_maximize_button(false);
-        if let Some(p) = crate::dialogs::place(ctx, key, [548.0, 412.0 + drop]) {
+        if let Some(p) = crate::dialogs::place(ctx, key, expanded) {
             builder = builder.with_position(p);
         }
         // Minimize hides it in the notification area when asked (and a tray can bring it back).
@@ -607,7 +505,19 @@ impl Progress {
                     // The window's width, laid out from the right in a right-to-left
                     // interface (the title bar; the layout under it has its own).
                     let _surface = winui::Surface::enter(o.x, o.x + shown[0]);
-                    let caption = draw_caption(ui, o, shown[0], &title_now, &buttons, hwnd);
+                    let caption = if cfg!(windows) {
+                        crate::dialogs::drawn_title(
+                            ui,
+                            o,
+                            shown[0],
+                            &title_now,
+                            &buttons,
+                            hwnd,
+                            CaptionMark::Download(frac.map(|_| bar)),
+                        )
+                    } else {
+                        None
+                    };
                     // The layout under the title bar, scrolled when the window is smaller.
                     let below = egui::Rect::from_min_max(o + vec2(0.0, TITLE_H), ui.max_rect().max);
                     let mut rest = ui.new_child(egui::UiBuilder::new().max_rect(below));
@@ -716,13 +626,6 @@ impl Progress {
             Action::None => self.pending_choose.take().unwrap_or(Action::None),
             a => a,
         };
-        let action = match action {
-            Action::None => self
-                .pending_rename
-                .take()
-                .map_or(Action::None, Action::Rename),
-            a => a,
-        };
         if matches!(action, Action::Close | Action::Cancel) {
             crate::dialogs::forget_place(ctx, key);
         }
@@ -751,11 +654,6 @@ impl Progress {
         drawn: (f64, &[(u64, f64)]),
     ) -> Action {
         let p = ui.painter().clone();
-        self.sync_rename_from_item(item);
-        if let Some(wait) = self.poll_rename_autosave(std::time::Instant::now()) {
-            ui.ctx()
-                .request_repaint_after(wait + std::time::Duration::from_millis(15));
-        }
         let hide = self.tabs(ui, o);
         let hide_tab = match self.tab {
             Tab::Status => {
@@ -774,22 +672,36 @@ impl Progress {
             ui.ctx().request_repaint();
         }
 
-        let lower = o + vec2(0.0, self.status_drop());
+        let lower = o + vec2(0.0, PANE_EXTRA);
 
-        // The progress bar: IDM's green on the shared, themed track. After the last byte, while
-        // the file is checked or a video joined (#736), it starts again in the accent colour and
-        // shows how far that is.
-        let bar = r(lower, 17.0, 180.0, 513.0, 16.0);
-        match finishing_fraction(snap) {
-            Some(f) => winui::meter_in(&p, bar, f as f32, crate::theme::colors().accent),
-            None => winui::meter(&p, bar, drawn.0 as f32),
+        // While checking or joining the file, the meter displays that operation's progress.
+        let finish = finishing_fraction(snap);
+        if item.size.is_some_and(|size| size > 0) || finish.is_some() {
+            let colors = crate::theme::colors();
+            let bar = r(lower, 18.0, 183.0, 512.0, 8.0);
+            p.rect_filled(bar, 4.0, colors.meter_track);
+            p.rect_stroke(
+                bar,
+                4.0,
+                egui::Stroke::new(1.0, colors.meter_edge),
+                egui::StrokeKind::Inside,
+            );
+            let width = bar.width() * finish.unwrap_or(drawn.0) as f32;
+            if width > 0.0 {
+                let color = if item.status == Status::Complete {
+                    colors.success
+                } else {
+                    colors.progress_bar
+                };
+                p.rect_filled(r(lower, 18.0, 183.0, width, 8.0), 4.0, color);
+            }
         }
 
         let mut action = if hide { Action::Hide } else { Action::None };
         let details_label = if self.details {
-            crate::i18n::mark("<< Hide details")
+            crate::i18n::mark("Hide details")
         } else {
-            crate::i18n::mark("Show details >>")
+            crate::i18n::mark("Show details")
         };
         let other_tab = self.tab != Tab::Status;
         let kind = if other_tab {
@@ -807,17 +719,17 @@ impl Progress {
         // window's edge.
         let mut row = vec![
             (
-                winui::widest_label(&p, &["<< Hide details", "Show details >>"]),
-                30.0,
-                138.0,
+                winui::widest_label(&p, &["Hide details", "Show details"]),
+                18.0,
+                112.0,
             ),
-            (winui::widest_label(&p, &["Pause", "Resume"]), 311.0, 82.0),
-            ("Cancel", 422.0, 73.0),
+            (winui::widest_label(&p, &["Pause", "Resume"]), 336.0, 96.0),
+            ("Cancel", 442.0, 88.0),
         ];
         if web_page {
-            row.insert(1, (open_label, 176.0, 127.0));
+            row.insert(1, (open_label, 144.0, 144.0));
         }
-        let placed = winui::button_row(&p, &row, 8.0, 30.0, 200.0);
+        let placed = winui::button_row(&p, &row, 8.0, 18.0, 200.0);
         let (details_at, open_at, pause_at, cancel_at) = match placed[..] {
             [details, open, pause, cancel] => (details, Some(open), pause, cancel),
             [details, pause, cancel] => (details, None, pause, cancel),
@@ -826,13 +738,13 @@ impl Progress {
         if let Some(open_at) = open_at
             && winui::button(
                 ui,
-                r(lower, open_at.0, 206.0, open_at.1, 22.0),
+                r(lower, open_at.0, 204.0, open_at.1, 25.0),
                 open_label,
                 // The way on: the default, unless another tab's Show details is.
                 if other_tab {
                     ButtonKind::Normal
                 } else {
-                    ButtonKind::Default
+                    ButtonKind::Accent
                 },
                 false,
                 None,
@@ -843,7 +755,7 @@ impl Progress {
         }
         if winui::button(
             ui,
-            r(lower, details_at.0, 206.0, details_at.1, 22.0),
+            r(lower, details_at.0, 204.0, details_at.1, 25.0),
             details_label,
             kind,
             false,
@@ -852,21 +764,27 @@ impl Progress {
         .clicked()
         {
             self.details = !self.details;
+            ui.ctx().request_repaint();
         }
         let running = item.status == Status::Downloading;
         let can_resume = matches!(item.status, Status::Stopped | Status::Error);
+        let main_action = if other_tab || web_page {
+            ButtonKind::Normal
+        } else {
+            ButtonKind::Accent
+        };
         let (label, pkind) = if running {
             // i18n: verb: pause the download
-            (crate::i18n::mark("Pause"), ButtonKind::Normal)
+            (crate::i18n::mark("Pause"), main_action)
         } else if can_resume {
             // i18n: verb: continue the download
-            (crate::i18n::mark("Resume"), ButtonKind::Normal)
+            (crate::i18n::mark("Resume"), main_action)
         } else {
             (crate::i18n::mark("Pause"), ButtonKind::Disabled)
         };
         if winui::button(
             ui,
-            r(lower, pause_at.0, 206.0, pause_at.1, 22.0),
+            r(lower, pause_at.0, 204.0, pause_at.1, 25.0),
             label,
             pkind,
             false,
@@ -882,7 +800,7 @@ impl Progress {
         }
         if winui::button(
             ui,
-            r(lower, cancel_at.0, 206.0, cancel_at.1, 22.0),
+            r(lower, cancel_at.0, 204.0, cancel_at.1, 25.0),
             "Cancel",
             ButtonKind::Normal,
             false,
@@ -896,16 +814,7 @@ impl Progress {
         if self.details && item.torrent.is_some() {
             self.torrent_details(ui, &p, lower + vec2(0.0, torrent_drop(item)), item);
         } else if self.details {
-            winui::text_in_window(
-                ui,
-                &p,
-                lower.x + 137.0,
-                lower.y + 242.0,
-                crate::i18n::t("Start positions and download progress by connections"),
-                winui::TEXT(),
-            );
-            segment_bar(&p, lower, item, drawn.1);
-            connections(ui, &p, lower, snap);
+            connections(ui, &p, lower, item, snap, drawn.1);
         }
         action
     }
@@ -942,11 +851,14 @@ impl Progress {
             })
             .collect();
         let current = tabs.iter().position(|t| t.0 == self.tab).unwrap_or(0);
-        let drop = self.status_drop();
-        // The page: x 18..529, y 28..(171 + drop) (tabs_light's pane starts 20 px under its top).
-        if let Some(i) =
-            winui::tabs_light(ui, o, r(o, 18.0, 8.0, 514.0, 165.0 + drop), &light, current)
-            && tabs[i].0 != self.tab
+        // The page: x 18..529, y 28..(171 + PANE_EXTRA) (tabs_light's pane starts 20 px under its top).
+        if let Some(i) = winui::tabs_light(
+            ui,
+            o,
+            r(o, 18.0, 8.0, 514.0, 165.0 + PANE_EXTRA),
+            &light,
+            current,
+        ) && tabs[i].0 != self.tab
         {
             self.tab = tabs[i].0;
         }
@@ -1338,13 +1250,13 @@ impl Progress {
     }
 }
 
-/// "Hide tab" anchored at the bottom-right corner of the tab pane (`135 + RENAME_DROP`).
+/// "Hide tab" anchored at the bottom-right corner of the tab pane (`135 + PANE_EXTRA`).
 fn hide_tab(ui: &mut Ui, o: Pos2) -> bool {
     // A longer translation ("Registerkarte ausblenden") widens it to the left, into the free
     // room right of the Remember caption (which ends before x 300).
     let rc = winui::button_rect_for(
         ui.painter(),
-        r(o, 401.0, 135.0 + RENAME_DROP, 96.0, 21.0),
+        r(o, 401.0, 135.0 + PANE_EXTRA, 96.0, 21.0),
         "Hide tab",
         190.0,
     );
@@ -1355,8 +1267,6 @@ fn hide_tab(ui: &mut Ui, o: Pos2) -> bool {
 const PAGE_TEXT_RIGHT: f32 = 520.0;
 
 impl Progress {
-    // The rows sit 7 px inside the page's frame at the top and at the bottom (with Rename right
-    // below Server), with a slightly wider break after Status, as before.
     fn status_page(
         &mut self,
         ui: &mut Ui,
@@ -1366,12 +1276,6 @@ impl Progress {
         frac: Option<f64>,
     ) {
         let p = &ui.painter().clone();
-        // Long values are cut with "..." at the page edge and shown whole on hover.
-        let fit = |ui: &Ui, key: &str, x: f32, base: f32, s: &str, color| {
-            let (rect, cut) =
-                winui::text_fit(p, o.x + x, o.y + base, s, color, o.x + PAGE_TEXT_RIGHT);
-            winui::copyable(ui, rect, key, s, cut);
-        };
         let web_page = item.got_web_page();
         // A failure that takes a paragraph to explain: the reason under "Error", in the rows of
         // the sizes and times, which say nothing then (a site's page, #701; a video's failed
@@ -1434,122 +1338,163 @@ impl Progress {
                 )],
             ),
         };
-        fit(
-            ui,
-            "url",
-            33.0,
-            44.0,
-            // A video's stream, not its page (#795).
-            &crate::i18n::ltr(item.file_address().as_str()),
-            winui::TEXT(),
+        let colors = crate::theme::colors();
+        let name = crate::i18n::isolate(&item.file_name);
+        let mut title_font = winui::tahoma_title();
+        title_font.family = winui::tahoma().family;
+        let shown = winui::ellipsize(p, &title_font, &name, PAGE_TEXT_RIGHT - 33.0);
+        let rect = winui::text_font(p, title_font, o.x + 33.0, o.y + 56.0, &shown, colors.text);
+        winui::copyable(ui, rect, "progress-file", &name, shown != name);
+        let link = item.file_address().as_str();
+        let link_font = winui::tahoma();
+        let link_x = 33.0;
+        let copy_size = 20.0;
+        let copy_gap = 3.0;
+        let link_width = PAGE_TEXT_RIGHT - link_x - copy_size - copy_gap;
+        let shortened = winui::text_width_font(p, link_font.clone(), link) > link_width;
+        let display_link = if shortened {
+            let letters = link.graphemes(true).count();
+            let half: String = link.graphemes(true).take(letters.div_ceil(2)).collect();
+            let preview = format!("{half}...");
+            let clipped = winui::ellipsize(p, &link_font, &preview, link_width);
+            format!("{}...", clipped.trim_end_matches('.'))
+        } else {
+            link.to_owned()
+        };
+        let link_rect = winui::text_font(
+            p,
+            link_font,
+            o.x + link_x,
+            o.y + 75.0,
+            &crate::i18n::ltr(&display_link),
+            colors.muted,
         );
-        let rows: [(&str, f32, f32, String); 6] = [
-            // i18n: noun: label before the download's state
-            (crate::i18n::mark("Status"), 61.0, 102.0, status),
-            (
-                crate::i18n::mark("File size"),
-                80.0,
-                135.0,
-                item.size.map_or(String::new(), size3),
-            ),
-            (
-                // i18n: label before the amount received so far
-                crate::i18n::mark("Downloaded"),
-                96.0,
-                135.0,
-                match frac {
-                    // No size: only how much has come, no 0 % that never moves.
-                    None => size3(item.downloaded),
-                    Some(frac) if crate::i18n::code() == "en" => {
-                        format!("{} ( {:.2} % )", size3(item.downloaded), frac * 100.0) // not translated: English path (IDM's spacing)
-                    }
-                    Some(frac) => format!(
-                        "{} ( {} )",
-                        size3(item.downloaded),
-                        crate::i18n::percent(frac, 2)
-                    ),
-                },
-            ),
-            (
-                crate::i18n::mark("Transfer rate"),
-                112.0,
-                135.0,
-                // Every byte in (#736): nothing comes in while the file is checked or joined.
-                if item.status == Status::Downloading && !item.past_last_byte() {
-                    // The limit holding it back beside the speed (#1191).
-                    let rate = model::rate(item.rate());
-                    match self.limit {
-                        Some(limit) => limit.after(&rate),
-                        None => rate,
-                    }
-                } else {
-                    String::new()
-                },
-            ),
-            (
-                crate::i18n::mark("Time left"),
-                128.0,
-                135.0,
-                item.time_left(),
-            ),
-            (
-                // i18n: label: whether the server lets a stopped download continue (Yes / No)
-                crate::i18n::mark("Resume capability"),
-                145.0,
-                135.0,
-                match item.resumable {
-                    Some(true) => crate::i18n::t("Yes"),
-                    Some(false) => crate::i18n::t("No"),
-                    None => "",
-                }
-                .to_owned(),
-            ),
-        ];
-        // A value starts 6 px after its label at the least (a long translation); the rows that share
-        // the column at 135 (all but Status) keep sharing one.
-        let after = |label: &str| 33.0 + winui::text_width(p, crate::i18n::t(label)).ceil() + 6.0;
-        let column = rows
-            .iter()
-            .filter(|r| r.2 == 135.0)
-            .map(|r| after(r.0))
-            .fold(135.0, f32::max);
-        for (label, base, vx, value) in rows {
-            // A site's page instead of the file (#701): its sizes and times say nothing, the
-            // reason takes their rows.
-            if explained && label != "Status" {
-                continue;
-            }
-            let vx = if vx == 135.0 {
-                column
-            } else {
-                vx.max(after(label))
-            };
-            text(
-                p,
-                o.x + 33.0,
-                o.y + base,
-                crate::i18n::t(label),
-                winui::TEXT(),
-            );
-            // Light mode shows the status value in pure blue (light-dialogs.md).
-            let vc = if label == "Status" {
-                crate::theme::colors().status_value
-            } else {
-                winui::TEXT()
-            };
-            fit(ui, label, vx, base, &value, vc);
+        winui::copyable(ui, link_rect, "url", link, shortened);
+        let copy = r(
+            o,
+            link_x + link_rect.width() + copy_gap,
+            link_rect.center().y - o.y - copy_size / 2.0,
+            copy_size,
+            copy_size,
+        );
+        winui::copy_link_button(ui, copy, "progress-copy-link", link);
+        let fit = |key: &str, x: f32, y: f32, value: &str, color, right: f32| {
+            let (rect, cut) = winui::text_fit(p, o.x + x, o.y + y, value, color, o.x + right);
+            winui::copyable(ui, rect, key, value, cut);
+        };
+
+        let mut status_right = PAGE_TEXT_RIGHT;
+        if let Some(frac) = frac.filter(|_| !explained) {
+            let mut font = winui::segoe();
+            font.size = winui::tahoma_title().size;
+            let value = crate::i18n::percent(frac, 1);
+            let x = PAGE_TEXT_RIGHT - winui::text_width_font(p, font.clone(), &value);
+            winui::text_font(p, font, o.x + x, o.y + 102.0, &value, colors.muted);
+            status_right = x - 12.0;
         }
+        let status_ink = match item.status {
+            Status::Error => colors.error,
+            Status::Complete => colors.success,
+            Status::Downloading => colors.link,
+            _ => colors.text,
+        };
+        fit("status", 33.0, 100.0, &status, status_ink, status_right);
+
         if explained {
             winui::paragraph(
                 p,
                 o.x + 33.0,
-                o.y + 80.0,
+                o.y + 121.0,
                 &crate::i18n::sentence_start(item.error.as_deref().unwrap_or_default()),
-                winui::TEXT(),
+                colors.text,
                 o.x + PAGE_TEXT_RIGHT,
-                16.0,
+                15.0,
             );
+            return;
         }
+
+        let (downloaded, size) = progress_amounts(item.downloaded, item.size);
+        let rate = if item.status == Status::Downloading && !item.past_last_byte() {
+            let rate = model::rate(item.rate());
+            match self.limit {
+                Some(limit) => limit.after(&rate),
+                None => rate,
+            }
+        } else {
+            String::new()
+        };
+        fill(
+            p,
+            o.x + 33.0,
+            o.y + 108.0,
+            o.x + PAGE_TEXT_RIGHT,
+            o.y + 108.0,
+            colors.group_line,
+        );
+        fit(
+            "Downloaded",
+            33.0,
+            124.0,
+            crate::i18n::t("Downloaded"),
+            colors.muted,
+            220.0,
+        );
+        let bold = winui::tahoma_bold();
+        let bold_width = winui::text_width_font(p, bold.clone(), &downloaded);
+        let mut amount_rect =
+            winui::text_font(p, bold, o.x + 33.0, o.y + 142.0, &downloaded, colors.text);
+        let mut cut = false;
+        if !size.is_empty() {
+            let (rect, clipped) = winui::text_fit(
+                p,
+                o.x + 37.0 + bold_width,
+                o.y + 142.0,
+                &size,
+                colors.muted,
+                o.x + 220.0,
+            );
+            amount_rect = amount_rect.union(rect);
+            cut = clipped;
+        }
+        winui::copyable(
+            ui,
+            amount_rect,
+            "progress-amount",
+            format!("{downloaded} {size}").trim_end(),
+            cut,
+        );
+        for (label, value, x, right) in [
+            ("Transfer rate", rate, 233.0, 376.0),
+            ("Time left", item.time_left(), 389.0, PAGE_TEXT_RIGHT),
+        ] {
+            fit(label, x, 124.0, crate::i18n::t(label), colors.muted, right);
+            let value = if value.is_empty() { "—" } else { &value };
+            let (rect, cut) =
+                winui::text_fit(p, o.x + x, o.y + 142.0, value, colors.muted, o.x + right);
+            winui::copyable(ui, rect, ("progress-metric", label), value, cut);
+        }
+        fill(
+            p,
+            o.x + 33.0,
+            o.y + 150.0,
+            o.x + PAGE_TEXT_RIGHT,
+            o.y + 150.0,
+            colors.group_line,
+        );
+        let resume_x = o.x + 400.0;
+        if let Some(resumable) = item.resumable {
+            let label = crate::i18n::t("Resume capability");
+            let value = crate::i18n::t(if resumable { "Yes" } else { "No" });
+            let value_width = winui::text_width(p, value);
+            let x = o.x + PAGE_TEXT_RIGHT - value_width;
+            fit("resume", 400.0, 167.0, label, colors.muted, x - o.x - 8.0);
+            text(p, x, o.y + 167.0, value, colors.text);
+        }
+        let server_right = if item.resumable.is_some() {
+            resume_x - 12.0
+        } else {
+            o.x + PAGE_TEXT_RIGHT
+        };
         // Where its server is (#140): a file download's, and a video's whose streams ODM's engine
         // downloads (#769; a torrent or a gallery has no single server of ODM's own). As the
         // running download sees it, else as its last run did.
@@ -1557,145 +1502,54 @@ impl Progress {
             .and_then(|s| s.server.as_ref())
             .map(crate::whereis::Seen::from)
             .or_else(|| item.server.clone());
-        // A video yt-dlp downloads itself (#769): why, in that row.
         if let Some(why) = item.video_helper() {
-            fit(ui, "helper", 33.0, 161.0, &helper_line(&why), winui::TEXT());
+            fit(
+                "helper",
+                33.0,
+                167.0,
+                &helper_line(&why),
+                colors.muted,
+                server_right - o.x,
+            );
         } else if item.torrent.is_none()
             && item.gallery.is_none()
             && (item.video.is_none() || seen.is_some())
         {
-            // i18n: label before where a download's server is (its country and round trip)
             let label = crate::i18n::t("Server");
-            text(p, o.x + 33.0, o.y + 161.0, label, winui::TEXT());
+            text(p, o.x + 33.0, o.y + 167.0, label, colors.muted);
             crate::whereis::line(
                 ui,
-                o.x + column.max(33.0 + winui::text_width(p, label).ceil() + 6.0),
-                o.y + 161.0,
-                o.x + PAGE_TEXT_RIGHT,
+                o.x + 43.0 + winui::text_width(p, label),
+                o.y + 167.0,
+                server_right,
                 seen.as_ref(),
                 &format!("progress-{}", item.id),
             );
         }
-        self.rename_row(ui, p, o, column, item);
-    }
-
-    fn rename_row(&mut self, ui: &mut Ui, p: &egui::Painter, o: Pos2, column: f32, item: &Item) {
-        let top = 171.0;
-        let base = top + 13.0;
-        // i18n: noun: label before the deferred new file or folder name in the progress window
-        let rename_label = crate::i18n::t("Rename");
-        // i18n: verb: button that saves the deferred rename in the progress window
-        let confirm_key = crate::i18n::mark("Confirm");
-        // i18n: status shown in green beside the Rename box once the new name is saved
-        let saved_text = crate::i18n::t("Saved");
-
-        text(p, o.x + 33.0, o.y + base, rename_label, winui::TEXT());
-
-        let saved_w = winui::text_width(p, saved_text).ceil().max(38.0);
-        let btn_w = (winui::text_width(p, crate::i18n::t(confirm_key)) + 20.0)
-            .ceil()
-            .max(52.0);
-        let saved_x = PAGE_TEXT_RIGHT - saved_w;
-        let btn_x = saved_x - 8.0 - btn_w;
-        let edit_x = column.max(33.0 + winui::text_width(p, rename_label).ceil() + 6.0);
-        let edit_w = (btn_x - 6.0 - edit_x).max(100.0);
-
-        let disabled_reason = (item.status != Status::Complete)
-            .then_some(self.rename_disabled_reason)
-            .flatten();
-        let enabled = item.status != Status::Complete && disabled_reason.is_none();
-        let edit_rc = r(o, edit_x, top, edit_w, 21.0);
-        let edit_resp = winui::edit(ui, edit_rc, &mut self.rename_text, enabled, false);
-        if edit_resp.changed() {
-            self.on_rename_text_changed(std::time::Instant::now());
-            if let Some(wait) = self.poll_rename_autosave(std::time::Instant::now()) {
-                ui.ctx()
-                    .request_repaint_after(wait + std::time::Duration::from_millis(15));
-            }
-        }
-
-        let validated = crate::deferred_rename::validate_name(&self.rename_text);
-        let error_reason = if enabled {
-            validated.as_ref().err().copied().map(rename_error_message)
-        } else {
-            None
-        };
-        if error_reason.is_some() {
-            winui::error_frame(p, edit_rc);
-        }
-
-        let dirty = match &validated {
-            Ok(norm) => *norm != self.rename_saved,
-            Err(_) => false,
-        };
-        let can_confirm = enabled
-            && validated.is_ok()
-            && (dirty || (!self.rename_text.trim().is_empty() && !self.rename_show_saved));
-        let btn_kind = if can_confirm {
-            ButtonKind::Normal
-        } else {
-            ButtonKind::Disabled
-        };
-        let btn_resp = winui::button(
-            ui,
-            r(o, btn_x, top, btn_w, 21.0),
-            confirm_key,
-            btn_kind,
-            false,
-            None,
-        );
-        let clicked = btn_resp.clicked();
-        let enter = edit_resp.has_focus() && winui::take_key(ui, egui::Key::Enter);
-        let assistive = winui::value_set_by_assistive(&edit_resp);
-
-        if let Some(reason_key) = error_reason.or(disabled_reason) {
-            let why = crate::i18n::t(reason_key);
-            ui.interact(
-                edit_rc,
-                egui::Id::unique(("progress-rename-reason", self.id)),
-                egui::Sense::hover(),
-            )
-            .on_hover_text(why);
-            edit_resp
-                .clone()
-                .on_hover_text(why)
-                .on_disabled_hover_text(why);
-            btn_resp.on_hover_text(why);
-            if error_reason.is_some() && edit_resp.has_focus() {
-                egui::Tooltip::for_widget(&edit_resp).show(|ui| {
-                    ui.label(why);
-                });
-            }
-        }
-
-        if enabled
-            && (clicked || enter || assistive)
-            && let Ok(norm) = validated
-            && (dirty || norm.is_some())
-        {
-            self.commit_rename(norm);
-        }
-
-        if enabled && self.rename_show_saved {
-            text(p, o.x + saved_x, o.y + base, saved_text, winui::SUCCESS());
-        }
     }
 }
 
-fn rename_error_message(err: crate::deferred_rename::RenameError) -> &'static str {
-    use crate::deferred_rename::RenameError;
-    match err {
-        // i18n: reason shown on the Rename box when the entered name ends with a period
-        RenameError::TrailingDot => crate::i18n::mark("A file name cannot end with a dot"),
-        // i18n: reason shown on the Rename box when the entered name exceeds the length limit
-        RenameError::TooLong => crate::i18n::mark("The name is too long"),
-        // i18n: reason shown on the Rename box when the entered name has a forbidden character
-        RenameError::InvalidChar => {
-            crate::i18n::mark("This character is not allowed in a file name")
-        }
-        // i18n: reason shown on the Rename box when the entered name is a reserved device name on Windows (CON, NUL, COM1…)
-        RenameError::ReservedDevice => crate::i18n::mark("This name is reserved by Windows"),
-    }
+/// Give the downloaded amount and total a shared unit when both fit at that scale.
+fn progress_amounts(downloaded: u64, size: Option<u64>) -> (String, String) {
+    const GIB: u64 = 1 << 30;
+    const MIB: u64 = 1 << 20;
+    let Some(size) = size else {
+        return (size3(downloaded), String::new());
+    };
+    let (divisor, template) = match size {
+        GIB.. => (GIB as f64, "{n} GB"),
+        MIB.. => (MIB as f64, "{n} MB"),
+        _ => (1024.0, "{n} KB"),
+    };
+    let amount = downloaded as f64 / divisor;
+    let shown = if downloaded != 0 && amount < 0.05 {
+        size3(downloaded)
+    } else {
+        crate::i18n::decimal(amount, 1)
+    };
+    let total =
+        crate::i18n::i18n().measure(crate::i18n::lang(), size as f64 / divisor, 1, template);
+    (shown, format!("/ {total}"))
 }
 
 /// How much lower a torrent's details sit than a download's (and how much taller its window
@@ -2273,63 +2127,78 @@ fn finishing_fraction(snap: Option<&Snapshot>) -> Option<f64> {
     s.finishing.map(|f| f.clamp(0.0, 1.0))
 }
 
-/// The columns a segment fills in the segment bar, from its start column's right to its end's
-/// left, `total` bytes across `width` columns: a finished segment reaches the next one's start
-/// column, so a finished download leaves no gap (#736). None when it fills none.
-fn segment_columns(start: u64, done: f64, total: u64, width: f64) -> Option<(f32, f32)> {
-    let col = |v: f64| (v / total as f64 * width).floor();
-    let first = col(start as f64);
-    let end = col((start as f64 + done).min(total as f64));
-    let last = (end - 1.0).min(width - 1.0);
-    (last > first).then_some(((first + 1.0) as f32, last as f32))
+/// Colors for completed, partial, and pending segments.
+fn segment_colors() -> [Color32; 3] {
+    let c = crate::theme::colors();
+    if crate::theme::current().id == "high-contrast" {
+        [c.progress_bar, c.link, c.meter_edge]
+    } else if c.dark {
+        [
+            Color32::from_rgb(76, 172, 246),
+            Color32::from_rgb(122, 188, 240),
+            Color32::from_rgb(41, 47, 57),
+        ]
+    } else {
+        [
+            Color32::from_rgb(21, 119, 197),
+            Color32::from_rgb(95, 169, 226),
+            Color32::from_rgb(222, 229, 239),
+        ]
+    }
 }
 
-/// The custom-drawn segment bar (spec "Segment bar"): 13-row gradients, red start columns;
-/// `segments`: each one's start and bytes done, as drawn ([`Glide`]).
-fn segment_bar(p: &egui::Painter, o: Pos2, item: &Item, segments: &[(u64, f64)]) {
-    let (x0, y0) = (o.x + 17.0, o.y + 249.0);
-    let border = crate::theme::colors().segment_border;
-    fill(p, x0, y0, x0 + 512.0, y0, border);
-    fill(p, x0, y0 + 14.0, x0 + 512.0, y0 + 14.0, border);
-    fill(p, x0, y0, x0, y0 + 14.0, border);
-    fill(p, x0 + 512.0, y0, x0 + 512.0, y0 + 14.0, border);
-    for (x, y) in [
-        (x0, y0),
-        (x0 + 512.0, y0),
-        (x0, y0 + 14.0),
-        (x0 + 512.0, y0 + 14.0),
-    ] {
-        px(p, x, y, crate::theme::colors().segment_corner);
-    }
-    // Paint a run of columns [a, b] with one of the three row profiles.
-    let run = |a: f32, b: f32, which: usize| {
-        if b < a {
-            return;
+/// Each tile represents an equal range of bytes. Incomplete tiles fill as their bytes arrive.
+fn segment_bar(p: &egui::Painter, o: Pos2, total: u64, segments: &[(u64, f64)]) -> egui::Rect {
+    const TILES: usize = 64;
+    const WIDTH: f32 = 488.0;
+    const GAP: f32 = 1.4;
+    let [done, active, pending] = segment_colors();
+    let mut ranges = segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(start, downloaded))| {
+            let next = segments.get(i + 1).map_or(total, |s| s.0) as f64;
+            let start = start as f64;
+            let end = (start + downloaded).min(next);
+            (end > start).then_some((start, end))
+        })
+        .peekable();
+    let span = (WIDTH + GAP) / TILES as f32;
+    let side = span - GAP;
+    let top = 274.0 - side / 2.0;
+    for i in 0..TILES {
+        let start = total as f64 * (i as f64 / TILES as f64);
+        let end = total as f64 * ((i + 1) as f64 / TILES as f64);
+        let mut received = 0.0;
+        while let Some(&(a, b)) = ranges.peek() {
+            if a >= end {
+                break;
+            }
+            received += (b.min(end) - a.max(start)).max(0.0);
+            if b > end {
+                break;
+            }
+            ranges.next();
         }
-        for (row, cols) in seg_rows().enumerate() {
-            let c = match which {
-                0 => cols.0,
-                1 => cols.1,
-                _ => cols.2,
+        let progress = (received / (end - start)).clamp(0.0, 1.0);
+        let x = 30.0 + i as f32 * span;
+        let tile = r(o, x, top, side, side);
+        if progress >= 1.0 - f64::EPSILON {
+            p.rect_filled(tile, 0.0, done);
+        } else {
+            let track = if progress > 0.0 {
+                crate::derive::mix(pending, active, 0.40)
+            } else {
+                pending
             };
-            fill(p, a, y0 + 1.0 + row as f32, b, y0 + 1.0 + row as f32, c);
+            p.rect_filled(tile, 0.0, track);
+            if progress > 0.0 {
+                p.rect_filled(r(o, x, top, side * progress as f32, side), 0.0, active);
+            }
         }
-    };
-    let ix = o.x + 18.0;
-    run(ix, ix + 510.0, 0);
-    let Some(total) = item.size.filter(|t| *t > 0) else {
-        return;
-    };
-    let col = |v: f64| (v / total as f64 * 511.0).floor() as f32;
-    for &(start, done) in segments {
-        let sx = ix + col(start as f64);
-        if let Some((a, b)) = segment_columns(start, done, total, 511.0) {
-            run(ix + a, ix + b, 1);
-        }
-        run(sx, sx, 2);
     }
+    r(o, 30.0, top, WIDTH, side)
 }
-
 /// Why yt-dlp downloads a video itself rather than ODM's engine (#769), as one short line.
 fn helper_line(why: &odm_tools::streams::Helper) -> String {
     use odm_tools::streams::Helper;
@@ -2355,138 +2224,211 @@ fn helper_line(why: &odm_tools::streams::Helper) -> String {
 }
 
 /// The connections table (spec "Connections table"): N. · Downloaded · Info.
-fn connections(ui: &mut Ui, p: &egui::Painter, o: Pos2, snap: Option<&Snapshot>) {
-    let outer = r(o, 17.0, 273.0, 513.0, 128.0);
-    winui::solid(p, outer, winui::FIELD_EDGE());
-    fill(
-        p,
-        o.x + 18.0,
-        o.y + 274.0,
-        o.x + 528.0,
-        o.y + 399.0,
-        // Every list's background (IDM's light one is mauve, #beb4be: the only one of its kind).
-        winui::FIELD(),
+fn connections(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    o: Pos2,
+    item: &Item,
+    snap: Option<&Snapshot>,
+    segments: &[(u64, f64)],
+) {
+    let colors = crate::theme::colors();
+    let card = r(o, 18.0, 243.0, 512.0, 213.0);
+    p.rect_filled(card, 8.0, colors.tab_page);
+    p.rect_stroke(
+        card,
+        8.0,
+        egui::Stroke::new(1.0, colors.group_line),
+        egui::StrokeKind::Inside,
     );
-    fill(
+    winui::text_font(
         p,
-        o.x + 19.0,
-        o.y + 275.0,
-        o.x + 510.0,
-        o.y + 298.0,
-        winui::LIST_HEADER(),
+        winui::tahoma_bold(),
+        o.x + 30.0,
+        o.y + 258.0,
+        crate::i18n::t("Connections"),
+        colors.text,
     );
-    // Listed by connection number, like IDM (the engine reports them in arrival order).
-    let mut conns: Vec<_> = snap
-        .map(|s| s.connections.iter().collect())
-        .unwrap_or_default();
-    conns.sort_by_key(|c| c.id);
-    // i18n: column title: connection number (abbreviation of Number)
+
+    let Some(snap) = snap.filter(|s| !s.connections.is_empty()) else {
+        winui::text_in_window(
+            ui,
+            p,
+            o.x + 30.0,
+            o.y + 282.0,
+            crate::i18n::t("No connection activity"),
+            colors.muted,
+        );
+        return;
+    };
+    let total = item.size.filter(|t| *t > 0 && !snap.segments.is_empty());
+    if let Some(total) = total {
+        let track = segment_bar(p, o, total, segments);
+        let hover = ui.interact(
+            track,
+            ui.scope_id().with("download-ranges"),
+            egui::Sense::hover(),
+        );
+        if let Some(pos) = hover.hover_pos() {
+            let fraction = (pos.x - track.left()) / track.width();
+            let fraction = if winui::rtl() {
+                1.0 - fraction
+            } else {
+                fraction
+            };
+            let byte = ((fraction as f64 * total as f64) as u64).min(total - 1);
+            let i = snap.segments.partition_point(|s| s.end <= byte);
+            if let Some(s) = snap.segments.get(i) {
+                hover.on_hover_text(crate::i18n::fmt(
+                    crate::i18n::t("{done} of {size}"),
+                    &[
+                        ("done", &size3(s.cursor - s.start)),
+                        ("size", &size3(s.end - s.start)),
+                    ],
+                ));
+            }
+        }
+    }
+    let mut conns: Vec<_> = snap.connections.iter().collect();
+    conns.sort_unstable_by_key(|c| c.id);
+    let active = item.status == Status::Downloading;
+    let receiving = conns
+        .iter()
+        .filter(|c| active && matches!(c.status, ConnStatus::Receiving))
+        .count();
+    let active_count = crate::i18n::fmt(
+        crate::i18n::t("{active} of {total} receiving"),
+        &[
+            ("active", &receiving.to_string()),
+            ("total", &conns.len().to_string()),
+        ],
+    );
+    let summary_width = winui::text_width(p, &active_count).min(250.0);
+    let (rect, cut) = winui::text_fit(
+        p,
+        o.x + 518.0 - summary_width,
+        o.y + 258.0,
+        &active_count,
+        colors.muted,
+        o.x + 518.0,
+    );
+    if cut {
+        winui::full_on_hover(ui, rect, "connection-summary", &active_count);
+    }
+
+    let header_y = if total.is_some() { 296.0 } else { 281.0 };
+    let body_y = header_y + 7.0;
+    let row_height = 18.0;
+    let visible = ((448.0 - body_y) / row_height) as usize;
     let number = crate::i18n::t("N.");
-    // The number column is as wide as its widest number and its title (#1101: with 16
-    // connections, 10 to 16 were cut to "..."); the other columns move over.
     let widest = conns
         .iter()
         .map(|c| winui::text_width(p, &(c.id + 1).to_string()))
         .fold(0.0, f32::max);
     let dx = number_column_extra(widest, winui::text_width(p, number));
-    for x in [48.0 + dx, 148.0 + dx, 498.0] {
-        fill(
-            p,
-            o.x + x,
-            o.y + 275.0,
-            o.x + x,
-            o.y + 298.0,
-            crate::theme::colors().header_sep,
-        );
-    }
-    // Column titles end in "..." before their column's line, whole on hover; a long "N." starts
-    // at the list's edge.
-    let head = |x: f32, right: f32, label: &str| {
-        let (rc, cut) = winui::text_fit(p, o.x + x, o.y + 290.0, label, winui::TEXT(), o.x + right);
+
+    for (x, right, label) in [
+        (30.0, 54.0 + dx, number),
+        (62.0 + dx, 158.0 + dx, crate::i18n::t("Downloaded")),
+        (172.0 + dx, 504.0, crate::i18n::t("Status")),
+    ] {
+        let (rect, cut) =
+            winui::text_fit(p, o.x + x, o.y + header_y, label, colors.muted, o.x + right);
         if cut {
-            winui::full_on_hover(ui, rc, ("connections-head", x as i32), label);
+            winui::full_on_hover(ui, rect, ("connections-head", label), label);
         }
-    };
-    let x = if winui::text_width(p, number) > 21.0 {
-        21.0
-    } else {
-        25.0
-    };
-    head(x, 46.0 + dx, number);
-    // i18n: column title: bytes this connection received
-    head(55.0 + dx, 146.0 + dx, crate::i18n::t("Downloaded"));
-    // i18n: column title: what the connection is doing
-    head(155.0 + dx, 496.0, crate::i18n::t("Info"));
+    }
+    fill(
+        p,
+        o.x + 30.0,
+        o.y + body_y - 2.0,
+        o.x + 518.0,
+        o.y + body_y - 2.0,
+        colors.group_line,
+    );
     let key = egui::Id::unique(("conn-scroll", ui.ctx().viewport_id()));
-    let visible = 6usize;
-    let body = r(o, 19.0, 299.0, 492.0, 100.0);
+    let height = row_height * visible as f32;
+    let body = r(o, 30.0, body_y, 472.0, height);
     let first = first_row(ui, key, body, conns.len(), visible);
     let clip = p.with_clip_rect(body);
-    for (k, c) in conns.iter().skip(first).take(visible + 1).enumerate() {
-        let top = o.y + 299.0 + 17.0 * k as f32;
-        // Its room starts at the list's edge, not 6 px into it as a window's text does.
-        winui::text_right_within(
+    for (k, c) in conns.iter().skip(first).take(visible).enumerate() {
+        let top = body_y + row_height * k as f32;
+        let baseline = o.y + top + 12.0;
+        if k % 2 == 1 {
+            clip.rect_filled(
+                r(o, 30.0, top, 472.0, row_height),
+                3.0,
+                colors.field_readonly,
+            );
+        }
+        text(
             &clip,
-            o.x + 33.0 + dx,
-            top + 12.0,
+            o.x + 32.0,
+            baseline,
             &(c.id + 1).to_string(),
-            winui::TEXT(),
-            o.x + 21.0,
+            colors.muted,
         );
         text(
             &clip,
-            o.x + 56.0 + dx,
-            top + 12.0,
+            o.x + 62.0 + dx,
+            baseline,
             &size3(c.downloaded),
-            winui::TEXT(),
+            colors.text,
         );
-        let info = match &c.status {
-            ConnStatus::Connecting => crate::i18n::t("Connecting...").to_owned(),
-            ConnStatus::Receiving => crate::i18n::t("Receiving data...").to_owned(),
-            ConnStatus::Retrying(e) => crate::i18n::fmt(
-                // i18n: a connection's state: it failed and tries again, with the reason
-                crate::i18n::t("Retrying: {error}"),
-                &[("error", &crate::errors::describe(e))],
-            ),
-            ConnStatus::Finished => String::new(),
-            ConnStatus::Failed(e) => crate::i18n::fmt(
-                crate::i18n::t("Error: {error}"),
-                &[("error", &crate::errors::describe(e))],
-            ),
-            ConnStatus::Retired { host, cap } => crate::i18n::fmt(
-                // i18n: a connection closed because the server allows only that many
-                &crate::i18n::tn(
-                    u64::from(*cap),
-                    "{host} allows {n} connection",
-                    "{host} allows {n} connections",
+        let (info, ink) = match &c.status {
+            ConnStatus::Connecting | ConnStatus::Receiving | ConnStatus::Retrying(_) if !active => {
+                let label = match item.status {
+                    Status::Stopped => "Paused",
+                    Status::Error => "Error",
+                    Status::Complete => "Complete",
+                    _ => "Waiting",
+                };
+                (crate::i18n::t(label).to_owned(), colors.muted)
+            }
+            ConnStatus::Connecting => (crate::i18n::t("Connecting...").to_owned(), colors.muted),
+            ConnStatus::Receiving => (crate::i18n::t("Receiving data...").to_owned(), colors.link),
+            ConnStatus::Retrying(e) => (
+                crate::i18n::fmt(
+                    crate::i18n::t("Retrying: {error}"),
+                    &[("error", &crate::errors::describe(e))],
                 ),
-                &[("host", &crate::i18n::ltr(host))],
+                colors.text,
+            ),
+            ConnStatus::Finished => (crate::i18n::t("Complete").to_owned(), colors.muted),
+            ConnStatus::Failed(e) => (
+                crate::i18n::fmt(
+                    crate::i18n::t("Error: {error}"),
+                    &[("error", &crate::errors::describe(e))],
+                ),
+                colors.error,
+            ),
+            ConnStatus::Retired { host, cap } => (
+                crate::i18n::fmt(
+                    &crate::i18n::tn(
+                        u64::from(*cap),
+                        "{host} allows {n} connection",
+                        "{host} allows {n} connections",
+                    ),
+                    &[("host", &crate::i18n::ltr(host))],
+                ),
+                colors.muted,
             ),
         };
-        // The Info column ends at the scrollbar.
-        let (rect, cut) = winui::text_fit(
-            &clip,
-            o.x + 155.0 + dx,
-            top + 12.0,
-            &info,
-            winui::TEXT(),
-            o.x + 507.0,
-        );
+        let (rect, cut) =
+            winui::text_fit(&clip, o.x + 172.0 + dx, baseline, &info, ink, o.x + 501.0);
         if cut {
             winui::full_on_hover(ui, rect.intersect(body), ("conn", c.id), &info);
         }
     }
-    // The shared scroll bar, the main list's.
     rows_bar(
         ui,
         key,
-        r(o, 511.0, 275.0, 17.0, 124.0),
+        r(o, 505.0, body_y, 13.0, height),
         conns.len(),
         visible,
         first,
     );
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2498,7 +2440,11 @@ mod tests {
         let key = egui::Id::unique(("progress-pos", 7_u64));
         let want: Framed = ([548.0, 472.0], 1000, None);
         ctx.data_mut(|d| d.insert_temp(key.with("framed"), want.clone()));
-        let reopened = Progress::new(7, false);
+        let settings = crate::settings::Settings {
+            show_complete: false,
+            ..Default::default()
+        };
+        let reopened = Progress::new(7, &settings);
         assert!(
             reopened.needs_frame(&ctx, key, &want),
             "an equal cached size is not evidence that this new window has a frame or HWND"
@@ -2573,7 +2519,7 @@ mod tests {
 
     #[test]
     fn hide_tab_takes_the_tab_off_the_strip() {
-        let mut p = Progress::new(1, true);
+        let mut p = Progress::new(1, &crate::settings::Settings::default());
         p.tab = Tab::Limiter;
         p.hide(Tab::Limiter);
         assert_eq!(p.tab, Tab::Status, "back on Download status");
@@ -2594,7 +2540,7 @@ mod tests {
 
     #[test]
     fn show_hidden_tabs_brings_them_all_back() {
-        let mut p = Progress::new(1, true);
+        let mut p = Progress::new(1, &crate::settings::Settings::default());
         p.hide(Tab::Limiter);
         p.hide(Tab::Completion);
         p.show_hidden_tabs();
@@ -2603,82 +2549,15 @@ mod tests {
     }
 
     #[test]
-    fn syncs_saved_rename_autosaves_and_ignores_unconfirmed_typing() {
-        let mut item = Item::new(
-            7,
-            "https://example.com/unknown".parse().unwrap(),
-            std::path::PathBuf::from("/tmp/unknown"),
-            crate::model::Category::General,
-        );
-        item.rename_on_complete = Some("ArchivePack".into());
-
-        let mut p = Progress::new(7, true);
-        p.sync_rename_from_item(&item);
-        assert_eq!(p.rename_text, "ArchivePack");
-        assert!(p.rename_show_saved, "saved rename shows Saved");
-
-        let t0 = std::time::Instant::now();
-        p.rename_text = "Episode 02".into();
-        p.on_rename_text_changed(t0);
-        assert!(!p.rename_show_saved, "editing hides Saved until confirmed");
-        assert_eq!(
-            p.take_confirmed_rename(),
-            None,
-            "half-typed unconfirmed text before 3s is never promoted"
-        );
-        assert!(
-            p.poll_rename_autosave(t0 + std::time::Duration::from_secs(2))
-                .is_some(),
-            "still waiting before 3 seconds"
-        );
-        assert!(
-            p.poll_rename_autosave(t0 + std::time::Duration::from_secs(3))
-                .is_none(),
-            "3 seconds elapsed: auto-saves"
-        );
-        assert!(p.rename_show_saved, "Saved turns green after 3s idle");
-        assert_eq!(p.take_confirmed_rename(), Some(Some("Episode 02".into())));
-
-        p.rename_text = "bad/name".into();
-        p.on_rename_text_changed(t0);
-        assert_eq!(
-            p.poll_rename_autosave(t0 + std::time::Duration::from_secs(5)),
-            None
-        );
-        assert_eq!(p.take_confirmed_rename(), None);
-    }
-
-    #[test]
-    fn switching_tabs_keeps_window_height_constant() {
-        let mut p = Progress::new(1, true);
-        assert_eq!(p.status_drop(), RENAME_DROP);
-        p.tab = Tab::Limiter;
-        assert_eq!(p.status_drop(), RENAME_DROP);
-        p.tab = Tab::Completion;
-        assert_eq!(p.status_drop(), RENAME_DROP);
-    }
-}
-
-#[cfg(test)]
-mod segment_tests {
-    use super::segment_columns;
-
-    /// #736: two finished halves fill every column up to the next one's start, and the last one
-    /// to the bar's end: no gap at 100 %.
-    #[test]
-    fn finished_segments_leave_no_gap() {
-        let (total, width) = (1000, 511.0);
-        assert_eq!(segment_columns(0, 500.0, total, width), Some((1.0, 254.0)));
-        // The second one's start column is 255 (drawn red), its fill runs to the end.
-        assert_eq!(
-            segment_columns(500, 500.0, total, width),
-            Some((256.0, 510.0))
-        );
-        // Under way: up to where it has come.
-        assert_eq!(segment_columns(0, 100.0, total, width), Some((1.0, 50.0)));
-        // Nothing yet, or less than a column: no fill.
-        assert_eq!(segment_columns(0, 0.0, total, width), None);
-        assert_eq!(segment_columns(500, 1.0, total, width), None);
+    fn new_progress_windows_use_the_saved_details_preference() {
+        let mut settings: crate::settings::Settings = serde_json::from_str("{}").unwrap();
+        assert!(Progress::new(1, &settings).shows_details());
+        for expanded in [false, true] {
+            settings.show_progress_details = expanded;
+            let saved = serde_json::to_string(&settings).unwrap();
+            let loaded = serde_json::from_str(&saved).unwrap();
+            assert_eq!(Progress::new(2, &loaded).shows_details(), expanded);
+        }
     }
 }
 
@@ -2813,32 +2692,30 @@ mod glide_tests {
         assert_eq!(d.rate, 0.0, "still: the app's own pace");
     }
 
-    /// The window is drawn as often as its bar moves a pixel, 25 times a second at most (12.5
-    /// while the main window is shown); a bar that moves less than a pixel between the app's own
-    /// frames asks for none.
+    /// Fast transfers use the frame cap, while slow transfers need only the app's updates.
     #[test]
-    fn frames_come_as_often_as_the_bar_moves_a_pixel() {
+    fn frames_follow_subpixel_movement() {
         use std::time::Duration;
         let mb = 1024.0 * 1024.0;
         let total = Some(100 * 1024 * 1024);
         // 100 MB at 10 MB/s: 51 pixels a second, at the cap.
         assert_eq!(
             glide_frame(10.0 * mb, total, 1.0, false),
-            Some(Duration::from_millis(40))
+            Some(Duration::from_millis(25))
         );
         assert_eq!(
             glide_frame(10.0 * mb, total, 1.0, true),
-            Some(Duration::from_millis(80))
+            Some(Duration::from_millis(40))
         );
         // At 2 MB/s: 10 pixels a second (15 at 150 %).
         let every = glide_frame(2.0 * mb, total, 1.0, false).unwrap();
-        assert!((every.as_secs_f64() - 1.0 / (0.02 * 511.0)).abs() < 1e-3);
+        assert!((every.as_secs_f64() - 0.5 / (0.02 * 511.0)).abs() < 1e-3);
         assert_eq!(glide_frame(2.0 * mb, total, 1.0, true), Some(every));
         let every = glide_frame(2.0 * mb, total, 1.5, false).unwrap();
-        assert!((every.as_secs_f64() - 1.0 / (0.03 * 511.0)).abs() < 1e-3);
-        // At 0.5 MB/s: 2.6 pixels a second, the app's 4 frames do.
+        assert!((every.as_secs_f64() - 0.5 / (0.03 * 511.0)).abs() < 1e-3);
+        // At 0.25 MB/s the edge moves less than half a pixel per app frame.
         for main in [false, true] {
-            assert_eq!(glide_frame(0.5 * mb, total, 1.0, main), None);
+            assert_eq!(glide_frame(0.25 * mb, total, 1.0, main), None);
             assert_eq!(glide_frame(0.0, total, 1.0, main), None);
             assert_eq!(glide_frame(10.0 * mb, None, 1.0, main), None);
             assert_eq!(glide_frame(10.0 * mb, Some(0), 1.0, main), None);

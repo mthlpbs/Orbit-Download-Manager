@@ -1,7 +1,7 @@
 //! Download list items, IDM's default categories, and IDM-style formatting.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use odm_engine::Download;
 use odm_engine::download::State;
@@ -453,6 +453,8 @@ pub struct Item {
     pub dest: PathBuf,
     pub size: Option<u64>,
     pub downloaded: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_stats: Option<TransferStats>,
     pub status: Status,
     pub category: Category,
     pub description: String,
@@ -567,6 +569,8 @@ pub struct Item {
     pub file_url: Option<Url>,
     #[serde(skip)]
     pub live: Option<Live>,
+    #[serde(skip)]
+    pub virus_check: Option<crate::scanner::VirusCheck>,
     /// The session's temporary view while a torrent is being checked; never saved.
     #[serde(skip)]
     pub torrent_check: Option<(u64, u64)>,
@@ -926,6 +930,8 @@ pub struct VideoSpec {
 pub struct Live {
     pub dl: Job,
     pub speed: Speed,
+    started: Instant,
+    initial_downloaded: u64,
     /// The engine's last event already copied into the item's log.
     seen: u64,
     /// A video's first stream address of this run is in `Item::file_url` (#795).
@@ -934,12 +940,38 @@ pub struct Live {
 
 impl Live {
     pub fn new(dl: Job, downloaded: u64) -> Self {
+        let started = Instant::now();
         Live {
             dl,
             seen: 0,
             addressed: false,
-            speed: Speed::new(Instant::now(), downloaded),
+            speed: Speed::new(started, downloaded),
+            started,
+            initial_downloaded: downloaded,
         }
+    }
+}
+
+/// Time and bytes observed across a download's runs, excluding time spent stopped or queued.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct TransferStats {
+    active_millis: u64,
+    received: u64,
+}
+
+impl TransferStats {
+    fn add_run(&mut self, elapsed: Duration, received: u64) {
+        let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        self.active_millis = self.active_millis.saturating_add(millis.max(1));
+        self.received = self.received.saturating_add(received);
+    }
+
+    pub fn seconds(self) -> f64 {
+        self.active_millis as f64 / 1_000.0
+    }
+
+    pub fn average_rate(self) -> f64 {
+        self.received as f64 / self.seconds().max(0.001)
     }
 }
 
@@ -1173,6 +1205,7 @@ impl Item {
             dest,
             size: None,
             downloaded: 0,
+            transfer_stats: None,
             status: Status::Queued,
             category,
             description: String::new(),
@@ -1203,6 +1236,7 @@ impl Item {
             private_window: false,
             file_url: None,
             live: None,
+            virus_check: None,
             torrent_check: None,
             snap: None,
             login: None,
@@ -1252,6 +1286,7 @@ impl Item {
         let Some(live) = &mut self.live else {
             return false;
         };
+        self.virus_check = None;
         let s = live.dl.snapshot();
         // The service's id for a torrent sent to it (#44), kept to continue after a restart.
         if let (Job::Remote(r), Some(spec)) = (&live.dl, self.remote.as_mut())
@@ -1318,6 +1353,12 @@ impl Item {
         };
         match ended {
             Some(status) => {
+                self.transfer_stats
+                    .get_or_insert_with(TransferStats::default)
+                    .add_run(
+                        live.started.elapsed(),
+                        s.downloaded.saturating_sub(live.initial_downloaded),
+                    );
                 let failed_now = status == Status::Error && self.status != Status::Error;
                 // The reason in English, for the log: the engine's failure, else the helper's.
                 let reason = failed_now.then(|| {
@@ -1331,12 +1372,13 @@ impl Item {
                 // A file's address that no longer gives it (expired, refused): it waits for a
                 // fresh one, which the browser's next download of the file gives it.
                 if failed_now
-                    && self.video.is_none()
-                    && !self.is_private_window()
-                    && crate::freshlink::expiring_site(&self.url)
-                    && s.failure
-                        .as_ref()
-                        .is_some_and(odm_engine::Error::wants_new_address)
+                    && self.supports_link_refresh()
+                    && s.failure.as_ref().is_some_and(|failure| {
+                        failure.wants_new_address()
+                            && (self.refresh_page().is_some()
+                                || crate::freshlink::expiring_site(&self.url)
+                                || matches!(failure, odm_engine::Error::LinkExpired))
+                    })
                 {
                     self.waits_for_address = true;
                 }
@@ -1490,6 +1532,21 @@ impl Item {
         let mut known = known.into_iter().flatten().filter(|r| !r.is_empty());
         let first = known.clone().next()?;
         Some(known.find(|r| !site_only(r)).unwrap_or(first))
+    }
+
+    pub fn refresh_page(&self) -> Option<&str> {
+        self.web_page()
+            .filter(|value| crate::freshlink::web_address(value))
+    }
+
+    pub fn supports_link_refresh(&self) -> bool {
+        matches!(self.url.scheme(), "http" | "https")
+            && self.video.is_none()
+            && self.gallery.is_none()
+            && self.torrent.is_none()
+            && self.remote.is_none()
+            && !self.is_private_window()
+            && self.context.post.is_none()
     }
 
     /// The referer sent with it from now on (the browser's, File Properties'): the request's
@@ -1649,6 +1706,9 @@ impl Item {
     }
 
     pub fn status_text(&self) -> String {
+        if self.waits_for_address {
+            return crate::i18n::t("Waiting for a new download link").into();
+        }
         if let Some(at) = self.at_service() {
             return at;
         }
@@ -1845,19 +1905,13 @@ pub fn size3(b: u64) -> String {
     }
 }
 
-/// `11.623 MB/sec`, `512.000 KB/sec` (IDM's progress dialog uses three decimals).
+/// A transfer rate rounded to two decimal places, such as `1.67 MB/s`.
 pub fn rate(bps: f64) -> String {
-    if !english() {
-        return if bps >= 1024.0 * 1024.0 {
-            unit(bps / (1024.0 * 1024.0), 3, "{n} MB/sec")
-        } else {
-            unit(bps / 1024.0, 3, "{n} KB/sec")
-        };
-    }
-    if bps >= 1024.0 * 1024.0 {
-        format!("{:.3} MB/sec", bps / (1024.0 * 1024.0)) // not translated: English path
+    const MEGABYTE: f64 = 1024.0 * 1024.0;
+    if bps >= MEGABYTE {
+        unit(bps / MEGABYTE, 2, "{n} MB/s")
     } else {
-        format!("{:.3} KB/sec", bps / 1024.0) // not translated: English path
+        unit(bps / 1024.0, 2, "{n} KB/s")
     }
 }
 
@@ -1978,23 +2032,16 @@ pub fn size_list(b: u64) -> String {
     }
 }
 
-/// `14 sec`, `1 min 22 sec`, `2 hour(s) 5 min`.
+/// A compact duration, such as `46 s`, `23 m 46 s`, or `2 h 5 m 10 s`.
 pub fn time(secs: f64) -> String {
     let s = secs.round() as u64;
-    if !english() {
-        let n = crate::i18n::integer;
-        let (h, m, sec) = (n(s / 3600), n((s % 3600) / 60), n(s % 60));
-        let t = crate::i18n::t;
-        return match s {
-            0..60 => crate::i18n::fmt(t("{s} sec"), &[("s", &sec)]),
-            60..3600 => crate::i18n::fmt(t("{m} min {s} sec"), &[("m", &m), ("s", &sec)]),
-            _ => crate::i18n::fmt(t("{h} hour(s) {m} min"), &[("h", &h), ("m", &m)]),
-        };
-    }
+    let n = crate::i18n::integer;
+    let (h, m, sec) = (n(s / 3600), n((s % 3600) / 60), n(s % 60));
+    let t = crate::i18n::t;
     match s {
-        0..60 => format!("{s} sec"), // not translated: English path
-        60..3600 => format!("{} min {} sec", s / 60, s % 60), // not translated: English path
-        _ => format!("{} hour(s) {} min", s / 3600, (s % 3600) / 60), // not translated: English path
+        0..60 => crate::i18n::fmt(t("{s} s"), &[("s", &sec)]),
+        60..3600 => crate::i18n::fmt(t("{m} m {s} s"), &[("m", &m), ("s", &sec)]),
+        _ => crate::i18n::fmt(t("{h} h {m} m {s} s"), &[("h", &h), ("m", &m), ("s", &sec)]),
     }
 }
 
@@ -2378,10 +2425,13 @@ mod tests {
     fn formatting() {
         assert_eq!(size(7_392_461), "7.05 MB");
         assert_eq!(size(500), "500 Bytes");
-        assert_eq!(time(14.2), "14 sec");
-        assert_eq!(time(82.0), "1 min 22 sec");
-        assert_eq!(time(7500.0), "2 hour(s) 5 min");
-        assert_eq!(rate(12_187_628.0), "11.623 MB/sec");
+        assert_eq!(time(14.2), "14 s");
+        assert_eq!(time(46.0), "46 s");
+        assert_eq!(time(1426.0), "23 m 46 s");
+        assert_eq!(time(7486.0), "2 h 4 m 46 s");
+        assert_eq!(time(7500.0), "2 h 5 m 0 s");
+        assert_eq!(rate(12_187_628.0), "11.62 MB/s");
+        assert_eq!(rate(512.0 * 1024.0), "512.00 KB/s");
     }
 }
 

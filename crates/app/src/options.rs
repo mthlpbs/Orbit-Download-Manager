@@ -45,6 +45,8 @@ enum Sub {
     /// Downloads → Customize "Download progress" dialog → Edit... (#1041): (show it when a
     /// download starts).
     Progress(bool),
+    Browsers(BrowserEdit),
+    Scanner(String, String),
     /// General → Test browser integration...: the checks, read beside the window (#1218) when it
     /// opened, and again once a Set it up finished.
     Test(crate::extension::Tester),
@@ -65,6 +67,263 @@ enum Sub {
 const REMOTE_PAGE: usize = 11;
 /// Test browser integration: from a check's line to the path under it (#818).
 const DETAIL_H: f32 = 18.0;
+
+struct BrowserEdit {
+    browsers: Vec<(String, bool)>,
+    custom: Vec<(String, String)>,
+    rows: winui::RowList,
+    name: String,
+    program: String,
+}
+
+impl BrowserEdit {
+    fn show(&mut self, ctx: &egui::Context) -> Outcome<()> {
+        crate::dialogs::question(
+            ctx,
+            "configure-browsers",
+            "Capture by browser",
+            [496.0, 420.0],
+            false,
+            LIGHT_BG(),
+            |ui, o| {
+                let painter = ui.painter().clone();
+                let caption = crate::i18n::t("Capture downloads from the following browsers:");
+                text(&painter, o.x + 14.0, o.y + 20.0, caption, LIGHT_TEXT());
+                self.rows.name = caption;
+                let ev = winui::row_list(
+                    ui,
+                    "configure-browser-rows",
+                    r(o, 14.0, 30.0, 468.0, 174.0),
+                    self.browsers.len(),
+                    17.0,
+                    &mut self.rows,
+                    |ui, clip, i, row, look| {
+                        let (name, on) = &mut self.browsers[i];
+                        look.name = name.clone();
+                        winui::row_check(
+                            ui,
+                            clip,
+                            pos2(row.left() + 5.0, row.top() + 2.0),
+                            on,
+                            name,
+                            ("custom-browser", i),
+                        );
+                        text(clip, row.left() + 23.0, row.top() + 12.0, name, look.ink);
+                    },
+                );
+                if let Some(i) = ev.space {
+                    self.browsers[i].1 = !self.browsers[i].1;
+                }
+                if ev.focused {
+                    self.rows
+                        .type_to(ui, "configure-browser-rows", self.browsers.len(), |i| {
+                            self.browsers[i].0.clone()
+                        });
+                }
+                let removable = self.rows.selected.filter(|i| {
+                    self.browsers.get(*i).is_some_and(|(name, _)| {
+                        self.custom.iter().any(|(custom, _)| custom == name)
+                    })
+                });
+                if winui::button_light(
+                    ui,
+                    r(o, 336.0, 210.0, 146.0, 22.0),
+                    "Remove added browser",
+                    if removable.is_some() {
+                        ButtonKind::Normal
+                    } else {
+                        ButtonKind::Disabled
+                    },
+                    false,
+                )
+                .clicked()
+                    && let Some(i) = removable
+                {
+                    let (removed, _) = self.browsers.remove(i);
+                    self.custom.retain(|(name, _)| name != &removed);
+                    self.rows.selected = None;
+                }
+                winui::etched_h(&painter, o.x + 14.0, o.y + 244.0, 468.0);
+                text(
+                    &painter,
+                    o.x + 14.0,
+                    o.y + 264.0,
+                    crate::i18n::t("Browser name"),
+                    LIGHT_TEXT(),
+                );
+                winui::edit_light(
+                    ui,
+                    r(o, 14.0, 271.0, 468.0, 23.0),
+                    &mut self.name,
+                    true,
+                    false,
+                );
+                text(
+                    &painter,
+                    o.x + 14.0,
+                    o.y + 312.0,
+                    crate::i18n::t("Browser executable"),
+                    LIGHT_TEXT(),
+                );
+                if executable_field(ui, o, 319.0, 482.0, &mut self.program, "pick-browser-exe")
+                    && self.name.trim().is_empty()
+                    && let Some(name) = std::path::Path::new(&self.program).file_stem()
+                {
+                    self.name = name.to_string_lossy().into_owned();
+                }
+                let name = self.name.trim();
+                let program = self.program.trim();
+                let valid = cfg!(windows)
+                    && !name.is_empty()
+                    && executable_path(program)
+                    && !self
+                        .browsers
+                        .iter()
+                        .any(|(n, _)| n.eq_ignore_ascii_case(name))
+                    && !self
+                        .custom
+                        .iter()
+                        .any(|(_, p)| p.eq_ignore_ascii_case(program));
+                if winui::button_light(
+                    ui,
+                    r(o, 362.0, 350.0, 120.0, 22.0),
+                    "Add browser",
+                    if valid {
+                        ButtonKind::Normal
+                    } else {
+                        ButtonKind::Disabled
+                    },
+                    false,
+                )
+                .clicked()
+                {
+                    self.custom.push((name.to_owned(), program.to_owned()));
+                    self.browsers.push((name.to_owned(), true));
+                    self.rows.selected = Some(self.browsers.len() - 1);
+                    self.rows.show_row(self.browsers.len() - 1, 10);
+                    self.name.clear();
+                    self.program.clear();
+                }
+                winui::fit(
+                    ui,
+                    &painter,
+                    o.x + 14.0,
+                    o.y + 365.0,
+                    crate::i18n::t("Install the Orbit extension in the added browser."),
+                    LIGHT_TEXT(),
+                    o.x + 354.0,
+                    "custom-browser-help",
+                );
+                ok_cancel(ui, o, 328.0, 385.0, true)
+            },
+        )
+    }
+}
+
+fn executable_path(value: &str) -> bool {
+    let path = std::path::Path::new(value);
+    path.is_absolute()
+        && (!cfg!(windows)
+            || path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+}
+
+/// Returns true when the system picker fills the field.
+fn executable_field(
+    ui: &mut Ui,
+    o: Pos2,
+    y: f32,
+    right: f32,
+    program: &mut String,
+    key: &'static str,
+) -> bool {
+    let painter = ui.painter().clone();
+    let (x, w) = winui::buttons_to_right(&painter, right, 0.0, &[("Browse", 82.0)], 130.0)[0];
+    winui::edit_light(ui, r(o, 14.0, y, x - 22.0, 23.0), program, true, false);
+    if winui::button_light(
+        ui,
+        r(o, x, y + 1.0, w, 21.0),
+        "Browse",
+        ButtonKind::Normal,
+        false,
+    )
+    .clicked()
+    {
+        let title = crate::i18n::t("Choose an executable").to_owned();
+        winui::start_pick(ui.ctx(), key, move || {
+            let picker = winui::file_dialog(&title);
+            #[cfg(windows)]
+            let picker = picker.add_filter("Executable", &["exe"]);
+            picker.pick_file()
+        });
+    }
+    if let Some(path) = winui::picked(ui.ctx(), key) {
+        *program = path.display().to_string();
+        true
+    } else {
+        false
+    }
+}
+
+fn scanner_options(
+    ctx: &egui::Context,
+    program: &mut String,
+    arguments: &mut String,
+) -> Outcome<()> {
+    crate::dialogs::question(
+        ctx,
+        "virus-checking",
+        "Virus checking",
+        [506.0, 240.0],
+        false,
+        LIGHT_BG(),
+        |ui, o| {
+            let painter = ui.painter().clone();
+            text(
+                &painter,
+                o.x + 14.0,
+                o.y + 20.0,
+                crate::i18n::t("Scanner executable"),
+                LIGHT_TEXT(),
+            );
+            executable_field(ui, o, 27.0, 492.0, program, "pick-scanner-exe");
+            text(
+                &painter,
+                o.x + 14.0,
+                o.y + 72.0,
+                crate::i18n::t("Command line arguments"),
+                LIGHT_TEXT(),
+            );
+            winui::edit_light(ui, r(o, 14.0, 79.0, 478.0, 23.0), arguments, true, false);
+            winui::paragraph(
+                &painter,
+                o.x + 14.0,
+                o.y + 124.0,
+                crate::i18n::t(
+                    "Orbit runs this program when a download finishes. Use [File] where the downloaded file path belongs in your arguments. Orbit appends the path when [File] is omitted.",
+                ),
+                LIGHT_TEXT(),
+                o.x + 492.0,
+                15.0,
+            );
+            text(
+                &painter,
+                o.x + 14.0,
+                o.y + 189.0,
+                crate::i18n::t("Leave the executable blank to turn off scanning."),
+                LIGHT_TEXT(),
+            );
+            ok_cancel(
+                ui,
+                o,
+                338.0,
+                205.0,
+                program.trim().is_empty() || executable_path(program.trim()),
+            )
+        },
+    )
+}
 
 /// Connection → DNS's sub-dialog: a copy of the DNS fields, kept on OK.
 struct DnsEdit {
@@ -735,7 +994,7 @@ impl OptionsDialog {
             16.0,
             275.0,
             392.0,
-            119.0,
+            157.0,
             "Capture downloads from the following browsers:",
         );
         // Check list: one row per browser in the shared row list (Space ticks the selected
@@ -746,7 +1005,7 @@ impl OptionsDialog {
         let ev = winui::row_list(
             ui,
             "browsers",
-            r(o, 30.0, 285.0, 362.0, 37.0),
+            r(o, 30.0, 285.0, 362.0, 87.0),
             browsers.len(),
             17.0,
             &mut self.browser_rows,
@@ -772,17 +1031,12 @@ impl OptionsDialog {
             self.browser_rows
                 .type_to(ui, "browsers", browsers.len(), |i| browsers[i].0.clone());
         }
-        // Adding browsers and the browser menu editor are the extension's settings (M8): shown as
-        // IDM has them, not yet available.
-        let off = |ui: &mut Ui, rc: Rect, label: &str| {
-            winui::button_light(ui, rc, label, ButtonKind::Disabled, false);
-        };
         // Both as wide as their labels in this language (#192), within the group box.
         let [test_at, add_at] = winui::button_row(
             &p,
             &[
                 ("Test browser integration...", 30.0, 180.0),
-                ("Add browser...", 286.0, 106.0),
+                ("Configure browsers...", 246.0, 146.0),
             ],
             8.0,
             30.0,
@@ -790,15 +1044,27 @@ impl OptionsDialog {
         )[..] else {
             unreachable!("two buttons")
         };
-        off(
+        if winui::button_light(
             ui,
-            r(o, add_at.0, 328.0, add_at.1, 21.0),
-            crate::i18n::mark("Add browser..."),
-        );
+            r(o, add_at.0, 378.0, add_at.1, 21.0),
+            "Configure browsers...",
+            ButtonKind::Normal,
+            false,
+        )
+        .clicked()
+        {
+            self.sub = Some(Sub::Browsers(BrowserEdit {
+                browsers: self.s.browsers.clone(),
+                custom: self.s.custom_browsers.clone(),
+                rows: Default::default(),
+                name: String::new(),
+                program: String::new(),
+            }));
+        }
         // ODM's: what stands between a browser and ODM, checked in order.
         if winui::button_light(
             ui,
-            r(o, test_at.0, 328.0, test_at.1, 21.0),
+            r(o, test_at.0, 378.0, test_at.1, 21.0),
             "Test browser integration...",
             ButtonKind::Normal,
             false,
@@ -809,7 +1075,7 @@ impl OptionsDialog {
                 self.s.advanced_integration,
             )));
         }
-        winui::etched_h(&p, o.x + 34.0, o.y + 356.0, 357.0);
+        winui::etched_h(&p, o.x + 34.0, o.y + 403.0, 357.0);
         // The buttons at the right as wide as their labels in this language (#192), their
         // captions ending 6 px before them.
         let fit_right =
@@ -820,7 +1086,7 @@ impl OptionsDialog {
         let (rect, cut) = winui::text_right_within(
             &p,
             o.x + keys_at.0 - 6.0,
-            o.y + 379.0,
+            o.y + 424.0,
             label,
             LIGHT_TEXT(),
             o.x + 22.0,
@@ -830,7 +1096,7 @@ impl OptionsDialog {
         }
         if winui::button_light(
             ui,
-            r(o, keys_at.0, 365.0, keys_at.1, 21.0),
+            r(o, keys_at.0, 410.0, keys_at.1, 21.0),
             "Keys...",
             ButtonKind::Normal,
             false,
@@ -839,13 +1105,6 @@ impl OptionsDialog {
         {
             self.sub = Some(Sub::Keys(self.s.capture_opened));
         }
-        let label = crate::i18n::t("Customize ODM menu items in context menu of browsers");
-        let (rect, cut) = winui::text_right(&p, o.x + 313.0, o.y + 419.0, label, LIGHT_DISABLED());
-        if cut {
-            winui::full_on_hover(ui, rect, ("general-right", 419), label);
-        }
-        // i18n: verb: edit the item
-        off(ui, r(o, 289.0, 406.0, 103.0, 21.0), "Edit...");
         // The download button over videos in the browsers (our own panel, Sub::Panels).
         let label = crate::i18n::t("Customize ODM Download panels in browsers");
         let panels_at = fit_right("Edit...");
@@ -1334,7 +1593,7 @@ impl OptionsDialog {
             ui,
             o + vec2(24.0, 212.0),
             &mut s.start_immediately,
-            "Start downloading immediately while displaying \"Download File Info\" dialog",
+            "Start immediately while Download File Info is open",
             true,
         );
         winui::checkbox_light(
@@ -1384,16 +1643,23 @@ impl OptionsDialog {
             o.x + edit_x - 17.0,
             o.y + 451.0,
             crate::i18n::t("Virus checking settings"),
-            LIGHT_DISABLED(),
+            LIGHT_TEXT(),
         );
-        winui::button_light(
+        if winui::button_light(
             ui,
             r(o, edit_x, 436.0, edit_w, 21.0),
             // i18n: verb: edit the item
             "Edit...",
-            ButtonKind::Disabled,
+            ButtonKind::Normal,
             false,
-        );
+        )
+        .clicked()
+        {
+            self.sub = Some(Sub::Scanner(
+                self.s.scanner_program.clone(),
+                self.s.scanner_arguments.clone(),
+            ));
+        }
     }
 
     /// "User-Agent for manually added downloads" (#668): Automatic, the default browser's (the
@@ -3390,6 +3656,24 @@ impl OptionsDialog {
     fn sub_dialog(&mut self, ctx: &egui::Context) {
         let Some(sub) = self.sub.take() else { return };
         match sub {
+            Sub::Browsers(mut edit) => match edit.show(ctx) {
+                Outcome::Open => self.sub = Some(Sub::Browsers(edit)),
+                Outcome::Closed => {}
+                Outcome::Done(()) => {
+                    self.s.browsers = edit.browsers;
+                    self.s.custom_browsers = edit.custom;
+                }
+            },
+            Sub::Scanner(mut program, mut arguments) => {
+                match scanner_options(ctx, &mut program, &mut arguments) {
+                    Outcome::Open => self.sub = Some(Sub::Scanner(program, arguments)),
+                    Outcome::Closed => {}
+                    Outcome::Done(()) => {
+                        self.s.scanner_program = program.trim().to_owned();
+                        self.s.scanner_arguments = arguments;
+                    }
+                }
+            }
             Sub::Pair => {
                 if self.pair_window(ctx) {
                     self.sub = Some(Sub::Pair);

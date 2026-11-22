@@ -630,7 +630,6 @@ const URL_MAX = 8192;
 const FETCHED_MIN = 1 << 20;
 // Less than this of a single file, played by the page itself: a page's sound effect (mediaKind).
 const SOUND_MIN = 64 << 10;
-const MANIFEST = /\.(m3u8|mpd)(?:[?#]|$)/i;
 const SEGMENT_TYPE = /^(video\/mp2t|video\/iso\.segment|audio\/iso\.segment)$/;
 const SEGMENT_EXT = /\.(ts|m4s|m4f|cmfv|cmfa|cmft)$/;
 const MEDIA_EXT = /\.(mp4|m4v|webm|mkv|mov|avi|wmv|flv|3gp|ogv|mp3|m4a|aac|ogg|oga|opus|flac|wav|wma)$/;
@@ -645,6 +644,22 @@ const MANIFEST_MAX = 2 << 20;
 
 const pathOf = (url) => url.split(/[?#]/)[0];
 const headerOf = (d, name) => ((d.responseHeaders || []).find((h) => h.name.toLowerCase() === name) || {}).value || "";
+
+// Instagram's player fetches ranges of an MP4 as query parameters, sometimes with a 200 reply.
+// Keep its full address for the player matcher. Preserve the original encoding of signed fields.
+function instagramRange(d) {
+  if (!/[?&]bytestart=\d+/.test(d.url)) return null;
+  const cdn = siteOf(d.url);
+  const page = d.documentUrl || d.initiator || d.originUrl || media.get(d.tabId)?.page;
+  if (!/(^|\.)cdninstagram\.com$/i.test(cdn) &&
+      !(/(^|\.)fbcdn\.net$/i.test(cdn) && siteKey(page || "") === "instagram.com")) return null;
+  const at = d.url.indexOf("?");
+  const path = d.url.slice(0, at);
+  const query = d.url.slice(at + 1);
+  if (!/\.mp4$/i.test(path)) return null;
+  const fields = query.split("&").filter((part) => !/^byte(?:start|end)=\d+$/i.test(part));
+  return fields.length ? `${path}?${fields.join("&")}` : path;
+}
 
 // What a response the tab got is, for the list: {kind: "hls" | "dash" | "video" | "audio", mime,
 // size}, or null (not media, a segment, a piece of a file, too small to be a file of its own).
@@ -898,6 +913,16 @@ if (ext.webRequest && ext.webRequest.onResponseStarted) {
         return;
       }
       const sent = takeSent(d.requestId);
+      const full = instagramRange(d);
+      if (full && full.length <= URL_MAX && (!d.statusCode || (d.statusCode >= 200 && d.statusCode < 300))) {
+        const mime = headerOf(d, "content-type").split(";")[0].trim().toLowerCase();
+        if (/^(?:video\/|audio\/|application\/octet-stream$|$)/.test(mime)) {
+          const size = Number(/\/(\d+)$/.exec(headerOf(d, "content-range"))?.[1]) || 0;
+          const kind = mime.startsWith("audio/") ? "audio" : "video";
+          mediaBack.then(() => noteMedia({ ...d, url: full }, { kind, mime, size, ranged: true }, sent));
+          return;
+        }
+      }
       const found = mediaKind(d);
       if (found) mediaBack.then(() => (found.kind === "maybe" ? noteMaybe(d, found, sent) : noteMedia(d, found, sent)));
     },
@@ -1384,13 +1409,15 @@ function playedChoice(cands, v) {
   const kindFits = (c) => {
     if (c.drm) return false;
     if (v.audio) return c.kind === "audio" || Boolean(c.tracks && !c.tracks.video && c.tracks.audio);
+    if (v.strict && !c.stream) return Boolean(c.tracks?.video && c.tracks.audio);
     return c.kind !== "audio" && !(c.tracks && !(c.tracks.video && c.tracks.audio));
   };
   // "yes", "no", or "" (not known).
   const lengthFits = (c) => {
     if (v.live || c.live) return v.live && c.live ? "yes" : v.live && !c.duration ? "" : "no";
     if (!(c.duration > 0) || !(v.duration > 0)) return "";
-    return Math.abs(c.duration - v.duration) <= Math.max(1, v.duration * 0.03) ? "yes" : "no";
+    const tolerance = v.strict ? Math.max(0.5, v.duration * 0.015) : Math.max(1, v.duration * 0.03);
+    return Math.abs(c.duration - v.duration) <= tolerance ? "yes" : "no";
   };
   // The one of `list`: a stream before files (a fitting stream is the video; its files beside it
   // are its pieces), else the one with the player's picture height.
@@ -1404,9 +1431,11 @@ function playedChoice(cands, v) {
   const ok = cands.filter(kindFits);
   const sure = ok.filter((c) => lengthFits(c) === "yes");
   if (sure.length) {
-    const c = one(sure);
+    const started = v.strict && v.began ? sure.filter((c) => c.at >= v.began - 2000 && (!v.nextBegan || c.at < v.nextBegan)) : [];
+    const c = one(started.length ? started : sure);
     return c ? { pick: c } : { several: sure.length };
   }
+  if (v.strict) return {};
   const unsure = ok.filter((c) => lengthFits(c) === "");
   const loading = unsure.filter((c) => v.alone || (v.began > 0 && c.at >= v.began - 2000 && (!v.nextBegan || c.at < v.nextBegan)));
   if (loading.length) {
@@ -1425,7 +1454,8 @@ async function videoPlayed(m, sender) {
   await mediaBack;
   const frameId = sender.frameId || 0;
   // The frame's possible manifests read first (#171), as for a stream it plays.
-  await sniffTab(tabId, new Set([frameId]));
+  const strict = siteKey(sender.url || sender.tab?.url || "") === "instagram.com";
+  if (!strict) await sniffTab(tabId, new Set([frameId]));
   const tab = media.get(tabId);
   if (!tab) return {};
   const mine = (it) => it.frameId === frameId;
@@ -1447,6 +1477,7 @@ async function videoPlayed(m, sender) {
     began: num(m.began),
     nextBegan: num(m.nextBegan),
     alone: m.alone === true,
+    strict,
   };
   const r = playedChoice(playedCandidates(tab, frameId), v);
   if (r.several) return { several: r.several };
@@ -2038,7 +2069,7 @@ async function pageOf(item, urls) {
   return "";
 }
 
-// `explicit`: the user asked for this one (the right-click item), so Options' automatic-capture
+// `explicit`: the user asked for this one from the toolbar, so Options' automatic-capture
 // rules (file types, excluded sites) don't apply; the host checks them for everything else.
 // `page`: the web page it was started from (`pageOf`).
 async function handOff(d) {
@@ -2137,23 +2168,61 @@ function leftAlone(c, item, url) {
   if (c && c.left) noteLeft(c.left, c.name, firstUrl(item) || url, item.incognito, false).catch(() => {});
 }
 
-// Offer the download to the app under `name`; true if it took it. `nameGuessed`: `name` is only
-// its address's (`addressNamed`).
+const refreshTransfers = new Map();
+
+function refreshPageKey(page) {
+  if (!isWeb(page)) return "";
+  try {
+    const url = new URL(page);
+    url.hash = "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+async function tellSourcePage(page) {
+  const tabs = await ext.tabs.query({});
+  const tab = tabs.find((tab) => tab.active && !tab.incognito && refreshPageKey(tab.url) === page)
+    || tabs.find((tab) => !tab.incognito && refreshPageKey(tab.url) === page);
+  if (tab) await ext.tabs.sendMessage(tab.id, { type: "link-refresh-resuming", page }, { frameId: 0 });
+}
+
+// Offer the download to the app under `name`; true if it took it.
 async function offer(item, url, name, nameGuessed = false) {
   const first = firstUrl(item);
-  const reply = await handOff({
-    url: first,
-    finalUrl: url,
-    referrer: item.referrer,
-    page: item.page || (await pageOf(item, [first, url, item.url].filter(Boolean))),
-    filename: name,
-    nameGuessed,
-    size: item.totalBytes > 0 ? item.totalBytes : item.fileSize,
-    mime: item.mime,
-    post: postOf(first),
-    incognito: item.incognito,
-    storeId: item.cookieStoreId,
-  });
+  const page = item.page || (await pageOf(item, [first, url, item.url].filter(Boolean)));
+  const key = item.incognito ? "" : refreshPageKey(page);
+  const sending = { phase: "sending", at: Date.now() };
+  if (key) {
+    forget(refreshTransfers, 20000);
+    refreshTransfers.set(key, sending);
+  }
+  let reply;
+  try {
+    reply = await handOff({
+      url: first,
+      finalUrl: url,
+      referrer: item.referrer,
+      page,
+      filename: name,
+      nameGuessed,
+      size: item.totalBytes > 0 ? item.totalBytes : item.fileSize,
+      mime: item.mime,
+      post: postOf(first),
+      incognito: item.incognito,
+      storeId: item.cookieStoreId,
+    });
+  } finally {
+    if (key && refreshTransfers.get(key) === sending) {
+      if (reply?.refresh === "resuming") {
+        refreshTransfers.set(key, { phase: "resuming", at: Date.now() });
+        tellSourcePage(key).catch(() => {});
+      } else {
+        refreshTransfers.delete(key);
+      }
+    }
+  }
   if (reply.ok) {
     await ext.storage.local.remove("declined").catch(() => {});
   } else {
@@ -2640,7 +2709,6 @@ function createMenus() {
   ext.contextMenus.removeAll(() => {
     const add = (id, contexts, key) =>
       ext.contextMenus.create({ id, title: t(key), contexts }, () => void ext.runtime.lastError);
-    add("odm-link", ["link", "video", "audio", "image"], "menu");
     add("odm-selected", ["selection"], "menu_selected");
     add("odm-all", ["page"], "menu_all");
   });
@@ -2764,48 +2832,6 @@ function explain(why) {
 async function menuClicked(info, tab) {
   const incognito = Boolean(tab && tab.incognito);
   const storeId = tab && tab.cookieStoreId;
-  if (info.menuItemId === "odm-link") {
-    const url = info.linkUrl || info.srcUrl;
-    // The tab's title, as the button's click sends it: the app names a video yt-dlp knows only
-    // by its address (a stream's `master`, a long hash) after it (#345).
-    const title = tabTitle(tab);
-    // A player's own stream (blob:, a MediaSource) or a stream's manifest: the Download video
-    // window, which reads streams (a manifest downloaded as a file is only a short list).
-    // The stream and the page can use different cookie domains.
-    if (url && MANIFEST.test(url)) {
-      await mediaBack;
-      const reply = await native({ video: true, explicit: true, url: info.pageUrl, src: url, title, ...(await videoContext(tab && tab.id, info.pageUrl, url, { incognito, storeId })), private: incognito });
-      if (!reply.ok && reply.why !== "options") explain(reply.why);
-      return;
-    }
-    // A player playing from a blob: has no address yt-dlp can read: the stream its frame loaded,
-    // as the button over videos sends (#155: the page alone was sent, and yt-dlp, not knowing
-    // the site, answered "Unsupported URL"). Firefox names no address at all for a player fed
-    // by a MediaSource (nothing was sent then).
-    const player = info.mediaType === "video" || info.mediaType === "audio";
-    if ((url && /^(blob|mediastream):/i.test(url)) || (player && !url)) {
-      const page = info.frameUrl || info.pageUrl;
-      await mediaBack;
-      const src = await streamFor({ tab, frameId: info.frameId || 0 });
-      const reply = await native({
-        video: true,
-        explicit: true,
-        url: page,
-        ...(src ? { src } : {}),
-        ...(title ? { title } : {}),
-        referrer: info.pageUrl && info.pageUrl !== page ? info.pageUrl : "",
-        ...(await videoContext(tab && tab.id, page, src, { incognito, storeId })),
-        private: incognito,
-      });
-      if (!reply.ok && reply.why !== "options") explain(reply.why);
-      return;
-    }
-    // ftp links too: browsers no longer download them, ODM does.
-    if (!url || !/^(https?|ftps?|ftpes):/i.test(url)) return;
-    const reply = await handOff({ url, referrer: info.pageUrl, page: info.pageUrl, incognito, storeId, explicit: true });
-    if (!reply.ok) explain(reply.why);
-    return;
-  }
   if ((info.menuItemId === "odm-selected" || info.menuItemId === "odm-all") && tab) {
     let links = [];
     try {
@@ -2826,6 +2852,8 @@ async function menuClicked(info, tab) {
   }
 }
 ext.contextMenus.onClicked.addListener(menuClicked);
+// Remove the old item even when an unpacked extension is reloaded at the same version.
+ext.contextMenus.remove?.("odm-link", () => void ext.runtime.lastError);
 
 // ---- install, start, the toolbar popup ------------------------------------------------------
 
@@ -3045,7 +3073,7 @@ async function videoTarget(m, page, sender) {
     post: post ? own : "",
     // The video's own plain file, sent as itself (#703).
     file,
-    title: played || (!post && !feed) ? shownTitle(m, page, sender) : "",
+    title: played || (file && siteKey(page) === "instagram.com") || (!post && !feed) ? shownTitle(m, page, sender) : "",
     referrer: tab.url && tab.url !== own ? tab.url : "",
     // The cookies of what yt-dlp is given (the app files them under its host): the stream's
     // own server may not be the page's, and the page's cookies are not for it. With a stream's,
@@ -3233,6 +3261,16 @@ async function setPanelSite(host, hidden) {
 }
 
 async function popupMessage(m) {
+  if (m.type === "refresh-state" && Number.isInteger(m.tab)) {
+    const tab = await ext.tabs.get(m.tab).catch(() => null);
+    const page = tab && !tab.incognito && refreshPageKey(tab.url);
+    if (!page) return {};
+    forget(refreshTransfers, 20000);
+    const transfer = refreshTransfers.get(page);
+    if (transfer) return { phase: transfer.phase };
+    const reply = await native({ refreshStatus: true, pageUrl: page });
+    return { phase: reply.refresh };
+  }
   if (m.type === "state") {
     const r = await refreshRules();
     const { paused } = await ext.storage.local.get({ paused: false });

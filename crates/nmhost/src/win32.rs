@@ -2,6 +2,58 @@
 //! entries.
 #![allow(unsafe_code)]
 
+/// Match configured paths against the browser or its launcher, skipping intermediaries such
+/// as cmd.exe. A native messaging process belongs to one browser for its entire lifetime.
+pub fn browser_processes() -> &'static [String] {
+    static PROCESSES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    PROCESSES.get_or_init(|| {
+        use std::collections::HashMap;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        };
+        // SAFETY: owns the snapshot and each process handle until their final read.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return Vec::new();
+            }
+            let mut parents = HashMap::new();
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snapshot, &mut entry);
+            while more != 0 {
+                parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                more = Process32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+            let mut id = GetCurrentProcessId();
+            let mut found = Vec::new();
+            let mut buffer = vec![0u16; 32_768];
+            for _ in 0..8 {
+                let Some(&parent) = parents.get(&id).filter(|&&p| p != 0 && p != id) else {
+                    break;
+                };
+                id = parent;
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+                if !process.is_null() {
+                    let mut len = buffer.len() as u32;
+                    if QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len) != 0 {
+                        found.push(String::from_utf16_lossy(&buffer[..len as usize]));
+                    }
+                    CloseHandle(process);
+                }
+            }
+            found
+        }
+    })
+}
+
 /// Let process `pid` (the app) bring its windows to the front. Windows refuses that to a program
 /// in the background (the foreground lock), so a window opened at the browser's request (Options
 /// from the video button, Download File Info) would open behind it. The browser is in front and

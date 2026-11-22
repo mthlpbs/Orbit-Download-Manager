@@ -81,6 +81,8 @@ struct Message {
     referrer: Option<String>,
     /// The web page the download was started from, whole (#607; `odm_ipc::Command::page_url`).
     page_url: Option<String>,
+    /// The popup asks for a link-refresh session on its current page.
+    refresh_status: bool,
     cookies: Option<String>,
     /// The same cookies with their domains and flags (`odm_ipc::Command::cookie_jar`); an older
     /// extension sends none.
@@ -256,6 +258,8 @@ struct Reply {
     /// Orbit Download Manager's version (this host comes with it).
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh: Option<&'static str>,
     /// For `rules`: Options → File types.
     #[serde(skip_serializing_if = "Option::is_none")]
     types: Option<String>,
@@ -380,9 +384,38 @@ fn browser(m: &Message) -> &'static str {
     odm_ipc::capture::browser_named(m.user_agent.as_deref().unwrap_or_default(), &m.brands)
 }
 
+fn rule_browser<'a>(m: &Message, rules: &'a odm_ipc::capture::CaptureRules) -> &'a str {
+    #[cfg(windows)]
+    if !rules.custom_browsers.is_empty()
+        && let Some(name) =
+            odm_ipc::capture::configured_browser(&rules.custom_browsers, win32::browser_processes())
+    {
+        return name;
+    }
+    #[cfg(not(windows))]
+    let _ = rules;
+    browser(m)
+}
+
 /// The answer to one message, under `rules` (the app's saved Options).
 fn answer(m: Message, rules: &odm_ipc::capture::CaptureRules) -> Reply {
-    let browser = browser(&m);
+    let browser = rule_browser(&m, rules);
+    if m.refresh_status {
+        let waiting = !m.private
+            && m.page_url.as_ref().is_some_and(|page| {
+                page.len() <= PAGE_MAX
+                    && (page.starts_with("http://") || page.starts_with("https://"))
+                    && odm_ipc::request_checked(&odm_ipc::Command {
+                        refresh_page: Some(page.clone()),
+                        ..Default::default()
+                    })
+                    .is_ok_and(|reply| reply.trim() == "waiting")
+            });
+        return Reply {
+            refresh: waiting.then_some("waiting"),
+            ..Reply::done()
+        };
+    }
     if m.rules || m.hello {
         return Reply {
             ok: true,
@@ -509,7 +542,7 @@ fn answer(m: Message, rules: &odm_ipc::capture::CaptureRules) -> Reply {
             )
         };
     }
-    delivered(&to_command(m))
+    capture_delivered(to_command(m))
 }
 
 /// Why the extension left a download alone, from its notice's code.
@@ -888,6 +921,35 @@ fn delivered(cmd: &odm_ipc::Command) -> Reply {
     }
 }
 
+/// Older app versions acknowledge without reporting a refresh. A new app can tell the
+/// browser its download resumed an existing row, without forwarding the link a second time.
+fn capture_delivered(mut cmd: odm_ipc::Command) -> Reply {
+    if !cmd.browser_handoff || cmd.private || cmd.post.is_some() {
+        return delivered(&cmd);
+    }
+    #[cfg(windows)]
+    if let Some(pid) = odm_ipc::app_pid() {
+        win32::allow_foreground(pid);
+    }
+    cmd.report_handoff = true;
+    match odm_ipc::request_checked(&cmd) {
+        Ok(reply) => match reply.trim() {
+            "resuming" => Reply {
+                refresh: Some("resuming"),
+                ..Reply::done()
+            },
+            "ok" | "timeout" => Reply::done(),
+            "too-large" => Reply::failed("too-large", reply),
+            _ => Reply::failed("refused", reply),
+        },
+        Err(odm_ipc::SendError::NotRunning(_)) => {
+            cmd.report_handoff = false;
+            delivered(&cmd)
+        }
+        Err(odm_ipc::SendError::Refused(error)) => Reply::failed("refused", error),
+    }
+}
+
 /// Whether Options let the browser hand `m` over; an explicit request always may. Both
 /// addresses must pass when redirects led elsewhere (an excluded site sending to a CDN), and the
 /// page the download came from (its `referrer`) is on no excluded site either (#1049).
@@ -898,7 +960,7 @@ fn verdict(
     if m.explicit {
         return Ok(());
     }
-    let (name, browser) = (file_name_of(m), browser(m));
+    let (name, browser) = (file_name_of(m), rule_browser(m, rules));
     let page = m.referrer.as_deref();
     rules.accepts(&m.url, &name, browser, page)?;
     // A .torrent only its type tells (a name of another listed type), as the app's Add torrent
@@ -1174,8 +1236,12 @@ fn serve() -> io::Result<()> {
             // The rules as saved now: a change in Options applies to the next download.
             Ok(m) => {
                 // This browser has the extension: the app stops offering it (extension.rs).
-                odm_ipc::extension::mark_seen(browser(&m), m.v.as_deref().unwrap_or_default());
-                answer(m, &odm_ipc::capture::CaptureRules::load())
+                let rules = odm_ipc::capture::CaptureRules::load();
+                odm_ipc::extension::mark_seen(
+                    rule_browser(&m, &rules),
+                    m.v.as_deref().unwrap_or_default(),
+                );
+                answer(m, &rules)
             }
             Err(e) => Reply::failed("refused", e.to_string()),
         };

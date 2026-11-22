@@ -338,10 +338,48 @@ impl Properties {
             crate::i18n::t("The web page from which this file was obtained:"),
             LIGHT_TEXT(),
         );
-        // A video's page, a file's referer (#795).
-        // i18n: the web page is not known
-        let page = item.web_page().unwrap_or(crate::i18n::t("Unknown"));
-        fit(ui, 11.0, 272.0, page);
+        if let Some(page) = item.web_page() {
+            let buttons = winui::buttons_to_right(
+                &p,
+                467.0,
+                6.0,
+                &[("Copy", 60.0), ("Open page", 73.0)],
+                120.0,
+            );
+            let (copy_x, copy_w) = buttons[0];
+            let (open_x, open_w) = buttons[1];
+            readonly(ui, r(o, 11.0, 256.0, copy_x - 17.0, 21.0), page);
+            if winui::button_light(
+                ui,
+                r(o, copy_x, 256.0, copy_w, 21.0),
+                "Copy",
+                ButtonKind::Normal,
+                false,
+            )
+            .clicked()
+            {
+                crate::copy_text(ui.ctx(), page.to_owned());
+            }
+            let open = if crate::freshlink::web_address(page) {
+                ButtonKind::Normal
+            } else {
+                ButtonKind::Disabled
+            };
+            if winui::button_light(
+                ui,
+                r(o, open_x, 256.0, open_w, 21.0),
+                "Open page",
+                open,
+                false,
+            )
+            .clicked()
+            {
+                crate::launch::open_page(page);
+            }
+        } else {
+            // i18n: the web page is not known
+            fit(ui, 11.0, 272.0, crate::i18n::t("Unknown"));
+        }
         winui::etched_h(&p, o.x + 11.0, o.y + 282.0, 456.0);
         // i18n: HTTP term (sic): the page the download was started from
         text(

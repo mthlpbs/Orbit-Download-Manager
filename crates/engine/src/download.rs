@@ -1860,7 +1860,8 @@ impl Ctx {
             refreshes.failed_at = Some(std::time::Instant::now());
             return false;
         }
-        let Some((url, mut headers)) = refresh_final_url(
+        // A failed automatic lookup should hand control back to the caller promptly.
+        let refresh = refresh_final_url(
             &self.client,
             origin,
             headers,
@@ -1870,9 +1871,13 @@ impl Ctx {
             &self.cancel,
             self.opts.unlocker.as_ref(),
             &self.shared,
-        )
-        .await
-        .filter(|(u, _)| *u != self.target.lock().unwrap().url) else {
+        );
+        let Some((url, mut headers)) = tokio::time::timeout(Duration::from_secs(6), refresh)
+            .await
+            .ok()
+            .flatten()
+            .filter(|(u, _)| *u != self.target.lock().unwrap().url)
+        else {
             refreshes.failed_at = Some(std::time::Instant::now());
             return false;
         };
@@ -2371,11 +2376,11 @@ async fn run_fresh(
         opts.max_connections = opts.max_connections.min(cap);
     }
     let preempt_after = (ttfb * PREEMPT_TTFB).max(PREEMPT_MIN);
-    let size = match head.status {
-        StatusCode::OK => head.len,
+    let (size, first_end) = match head.status {
+        StatusCode::OK => (head.len, None),
         // Some servers answer partially even without Range; accept it if it starts at 0.
         StatusCode::PARTIAL_CONTENT => match parse_content_range(&head.headers)? {
-            (0, _, total) => total,
+            (0, end, total) => (total, Some(end + 1)),
             (start, ..) => return Err(Error::BadRange(format!("probe started at {start}"))),
         },
         s => return Err(Error::Status(s)),
@@ -2522,7 +2527,7 @@ async fn run_fresh(
             ftp: None,
             browser: browser.clone(),
         });
-        match segmented(ctx, saved, Some(body)).await {
+        match segmented(ctx, saved, Some((body, first_end))).await {
             Ok(()) => size,
             // The server ignores ranges and the probe's data can't be kept: start over on
             // one connection.
@@ -2758,7 +2763,7 @@ async fn run_fresh_ftp(
             ftp: Some(site.clone()),
             browser: None,
         });
-        match segmented(ctx, saved, Some(first)).await {
+        match segmented(ctx, saved, Some((first, None))).await {
             Ok(()) => size,
             // REST refused: the probe's data can't be kept; the whole file on one connection.
             Err(Error::NoRanges) => {
@@ -2829,8 +2834,8 @@ async fn run_resume(
             size: saved.size,
         });
     }
-    // Signed links from a redirect expire: ask the original address again for today's target
-    // (it must still be the same file), else keep the stored one.
+    // Try the stored target directly. If it has expired, the range workers refresh it through
+    // the original address. A service account or a POST still needs its original request first.
     let as_get = AsGet::default();
     let seen = shared.seen.get_or_init(Default::default).clone();
     let client = client(&opts, &saved.url, &as_get, &seen)?;
@@ -2850,25 +2855,26 @@ async fn run_resume(
     }
     // Through a service account (#44), the service is asked for today's link even when the
     // state holds none of its links (the download went directly until now).
-    let refreshed =
-        if browser.is_none() && (saved.url != saved.final_url || opts.unlocker.is_some()) {
-            let post = opts.post.as_ref();
-            let agent = opts.site_agent();
-            refresh_final_url(
-                &client,
-                &saved.url,
-                &headers,
-                post,
-                agent,
-                saved.size,
-                &cancel,
-                opts.unlocker.as_ref(),
-                &shared,
-            )
-            .await
-        } else {
-            None
-        };
+    let refreshed = if browser.is_none()
+        && (opts.unlocker.is_some() || (opts.post.is_some() && saved.url != saved.final_url))
+    {
+        let post = opts.post.as_ref();
+        let agent = opts.site_agent();
+        refresh_final_url(
+            &client,
+            &saved.url,
+            &headers,
+            post,
+            agent,
+            saved.size,
+            &cancel,
+            opts.unlocker.as_ref(),
+            &shared,
+        )
+        .await
+    } else {
+        None
+    };
     // A POST download's target is asked with GET when its redirects turned it into one.
     let (url, final_get, refreshed_headers) = match refreshed {
         Some((url, h)) => (url.clone(), as_get.contains(&url), Some(h)),
@@ -3196,7 +3202,7 @@ fn final_place(dest: &Path, replace: bool) -> Final {
 async fn segmented(
     ctx: Arc<Ctx>,
     mut saved: ResumeState,
-    first: Option<Body>,
+    first: Option<(Body, Option<u64>)>,
 ) -> Result<(), Error> {
     let path = state_path(&saved.dest);
     let dest = saved.dest.clone();
@@ -4044,17 +4050,10 @@ where
 
 /// Run connections until the planner is complete. Respawns a connection when work is left
 /// and none is running (e.g. the others retired).
-async fn supervise(ctx: Arc<Ctx>, first: Option<Body>) -> Result<(), Error> {
+async fn supervise(ctx: Arc<Ctx>, first: Option<(Body, Option<u64>)>) -> Result<(), Error> {
     let mut set = JoinSet::new();
     let mut next_id: WorkerId = 0;
     let probing = first.is_some();
-    if let Some(body) = first {
-        // The probe's body is byte 0 onward: reserve that segment for connection 0 before any
-        // other connection can split or take it.
-        ctx.shared.with_planner(|p| p.assign(0, None));
-        set.spawn(worker(ctx.clone(), 0, Some(body)));
-        next_id = 1;
-    }
     // No more connections than the host is known to allow.
     let host = ctx.target().url.host_str().unwrap_or("").to_owned();
     let learned = ctx.opts.host_limits.as_ref().and_then(|h| h.cap(&host));
@@ -4071,6 +4070,18 @@ async fn supervise(ctx: Arc<Ctx>, first: Option<Body>) -> Result<(), Error> {
     let size = ctx.shared.with_planner(|p| p.size());
     let by_size = u32::try_from(size.div_ceil(INITIAL_PIECE)).unwrap_or(u32::MAX);
     let max = max.min(by_size.max(1)).max(1);
+    if let Some(first) = first {
+        // Reserve byte 0 for the probe before the other workers start. Its original request
+        // may stream beyond this segment, but the workers' range requests needn't overlap.
+        ctx.shared.with_planner(|p| {
+            if ctx.ftp.is_none() && !ctx.wait_for_ranges {
+                p.prepare_fresh(max);
+            }
+            p.assign(0, None);
+        });
+        set.spawn(worker(ctx.clone(), 0, Some(first)));
+        next_id = 1;
+    }
     // A POST the server hasn't shown to take ranges: one connection, until a 206 says the
     // others may follow (a second POST may do the form's work twice). The browser-like
     // connection's (#668): while the first answer streams the whole file, a second connection
@@ -4147,7 +4158,11 @@ async fn stop_connections(ctx: &Ctx, set: &mut JoinSet<Result<(), Error>>) {
 }
 
 /// One connection: take an assignment, fetch it, repeat until there is nothing left to do.
-async fn worker(ctx: Arc<Ctx>, id: WorkerId, mut first: Option<Body>) -> Result<(), Error> {
+async fn worker(
+    ctx: Arc<Ctx>,
+    id: WorkerId,
+    mut first: Option<(Body, Option<u64>)>,
+) -> Result<(), Error> {
     let mut after = None;
     let mut failures = 0u32;
     // Bytes this connection had received at its last failure: progress since resets the budget.
@@ -4178,7 +4193,6 @@ async fn worker(ctx: Arc<Ctx>, id: WorkerId, mut first: Option<Body>) -> Result<
                 Err(Error::NoRanges)
             };
         }
-        let whole = first.is_some();
         // Re-fetch the last few bytes already on disk and compare them before going on.
         let overlap = if first.is_some() {
             0
@@ -4186,9 +4200,9 @@ async fn worker(ctx: Arc<Ctx>, id: WorkerId, mut first: Option<Body>) -> Result<
             a.written.min(ctx.opts.verify_overlap)
         };
         let result = match first.take() {
-            Some(body) if a.from == 0 => {
-                let to = request_end(&ctx, id, 0).unwrap_or(a.to);
-                receive_all(&ctx, id, &target, Some(body), 0, to, 0, whole).await
+            Some((body, first_end)) if a.from == 0 => {
+                let to = first_end.unwrap_or(ctx.size);
+                receive_all(&ctx, id, &target, Some(body), 0, to, 0, first_end.is_none()).await
             }
             Some(_) => Err(Error::BadRange(
                 "probe segment no longer starts at 0".into(),
@@ -4325,8 +4339,7 @@ fn request_end(ctx: &Ctx, id: WorkerId, from: u64) -> Option<u64> {
 }
 
 /// Connection `id`'s part from `from`: `body` (the first answer) or a request for `[from, to)`;
-/// then, under `request_cap`, one request after another on the same connection until its
-/// segment is complete. As [`receive`]: the segment's end, or None when it was taken over.
+/// then continue on the same connection when a cap leaves more of the segment to fetch.
 #[allow(clippy::too_many_arguments)]
 async fn receive_all(
     ctx: &Ctx,
@@ -4348,13 +4361,18 @@ async fn receive_all(
                 if let Some(cap) = ctx.opts.cap().filter(|c| overlap < *c && ctx.ftp.is_none()) {
                     to = to.min(from - overlap + cap);
                 }
-                request(ctx, target, from - overlap, to).await?
+                let (b, end) = request(ctx, target, from - overlap, to).await?;
+                if end <= from {
+                    return Err(Error::ShortBody);
+                }
+                to = end;
+                b
             }
         };
         match receive(ctx, id, b, from, to, overlap, whole).await? {
             Received::Complete(end) => return Ok(Some(end)),
             Received::Lost => return Ok(None),
-            // The capped request came whole, its segment goes on: the next piece of it.
+            // The response covered only part of the segment. Keep going without retry backoff.
             Received::More(pos) => {
                 let Some(end) = request_end(ctx, id, pos) else {
                     return Ok(None);
@@ -4371,20 +4389,20 @@ enum Received {
     Complete(u64),
     /// Another connection took the segment over.
     Lost,
-    /// All of a capped request (`request_cap`) came, up to here; the segment goes on.
+    /// The full response came, up to here; the segment goes on.
     More(u64),
 }
 
 /// `GET` bytes `[from, to)`; checks the server returned exactly that range of the same file.
 /// FTP: `REST from` and `RETR`.
-async fn request(ctx: &Ctx, target: &Target, from: u64, to: u64) -> Result<Body, Error> {
+async fn request(ctx: &Ctx, target: &Target, from: u64, to: u64) -> Result<(Body, u64), Error> {
     if let Some(site) = &ctx.ftp {
         return match cancellable(&ctx.cancel, site.open_at(from, Some(ctx.size))).await {
             Ok(t) => {
                 if from > 0 {
                     ctx.learn_ranges(true);
                 }
-                Ok(Body::Ftp(t))
+                Ok((Body::Ftp(t), to))
             }
             // REST refused ("not implemented", "syntax error") where it wasn't known to work.
             Err(Error::FtpReply {
@@ -4433,11 +4451,6 @@ async fn request(ctx: &Ctx, target: &Target, from: u64, to: u64) -> Result<Body,
             (Head::of(&resp), Body::Http(resp))
         }
     };
-    // A resumed download asks nothing before its connections: the first one's answer is the
-    // first it gets (#954).
-    if let Some(seen) = ctx.shared.seen.get() {
-        seen.connection_answered(&head);
-    }
     // #668: the browser-like connection got the file, but the first part asked of it is refused
     // (403, the bot check's among them, or 412) or comes whole (its Range ignored, below): the
     // download goes on with the connection it has, as a browser downloads, the others unopened.
@@ -4452,10 +4465,7 @@ async fn request(ctx: &Ctx, target: &Target, from: u64, to: u64) -> Result<Body,
         return Err(Error::GotWebPage);
     }
     match head.status {
-        StatusCode::PARTIAL_CONTENT => {
-            ctx.learn_ranges(true);
-            ctx.range_answered.notify_one();
-        }
+        StatusCode::PARTIAL_CONTENT => {}
         // The same file under another ETag (each CDN node has its own): go on with the date.
         StatusCode::OK if per_node_etag(ctx, if_range.as_ref(), &head) => {
             return Err(Error::RangesUnavailable);
@@ -4492,16 +4502,21 @@ async fn request(ctx: &Ctx, target: &Target, from: u64, to: u64) -> Result<Body,
         }
         s => return Err(Error::Status(s)),
     }
-    let (start, _, total) = parse_content_range(&head.headers)?;
+    let (start, end, total) = parse_content_range(&head.headers)?;
     if start != from || total.is_some_and(|t| t != ctx.size) {
         return Err(Error::BadRange(format!(
             "asked {from}-{}, got {start}..",
             to - 1
         )));
     }
+    ctx.learn_ranges(true);
+    ctx.range_answered.notify_one();
+    if let Some(seen) = ctx.shared.seen.get() {
+        seen.connection_answered(&head, target.generation);
+    }
     ctx.answered
         .fetch_max(target.generation + 1, Ordering::SeqCst);
-    Ok(body)
+    Ok((body, (end + 1).min(to)))
 }
 
 /// The site takes no ranges on the browser-like connection (#668, `request`): learned once, and
@@ -5266,8 +5281,9 @@ async fn receive(
                 }
                 return Ok(Received::Complete(end));
             }
-            // A capped request (`request_cap`) answered in full: the next one goes on.
-            None if ended && err.is_none() && out.pos >= to && ctx.opts.cap().is_some() => {
+            // Either side can cap an HTTP range. A valid response that ends at its advertised
+            // boundary is ready for the next request, unlike a body cut short by a failure.
+            None if ended && err.is_none() && out.pos == to && !whole && ctx.ftp.is_none() => {
                 return Ok(Received::More(out.pos));
             }
             None if ended => return Err(err.unwrap_or(Error::ShortBody)),
@@ -5832,6 +5848,9 @@ fn parse_content_range(h: &HeaderMap) -> Result<(u64, u64, Option<u64>), Error> 
         "*" => None,
         t => Some(t.parse().map_err(|_| bad())?),
     };
+    if a > b || b == u64::MAX || total.is_some_and(|n| b >= n) {
+        return Err(bad());
+    }
     Ok((a, b, total))
 }
 

@@ -14,11 +14,11 @@ Every download keeps a log of its recent events: retries, redirects, the server'
 
 1. Read the reason (hover over **Status**).
 2. Select the download and click **Resume**. Many errors are a server or connection having a bad moment.
-3. If the link has expired (common for links from sites you sign in to, or links with a time limit in them), get a new one: right-click → **Refresh download address**, then start the download again in the browser, and ODM gives its new address to the download that waits for it, which continues (a Rapidgator download waits by itself: starting it again in the browser is enough). See [Resume a broken download](guide-resume-broken-download.md).
+3. When Orbit asks for a new download link, choose **Yes** and start the same download from the web page it opens. To open the prompt yourself, right-click the download and choose **Refresh download address**. See [Resume a broken download](guide-resume-broken-download.md).
 4. If it says **the file changed on the server**, the file isn't the one ODM started with. Right-click → **Redownload** to start again from the beginning.
 5. If it says **Google Drive won't give this file now**, Drive's download limit for that file was reached. See [Google Drive links](adding-downloads.md#google-drive-links).
 6. If it says **this site lets only browsers through**, the site's bot check (Cloudflare's, for one) turned ODM away. ODM has already asked once more connecting the way your browser does, with your browser's cookies for that site, and once under its own name (some checks let a program that says what it is through), and the site still wants its check answered in a browser. Open the site in your browser (passing its check there can be enough: click the link again), or hold **Alt** as you click the link to leave that download to the browser. See [Browser integration](browser-integration.md).
-7. If it says **the site sent a web page instead of the file**, the link led to the site's own page: a file host's countdown, a captcha, a **Download** button to press, or a sign-in. ODM never saves that page as your file. Click **Open in browser** in the download's progress window (or open the link yourself), finish there, and when the browser starts the real download, ODM's extension hands it to ODM. Without the extension, let the browser download it.
+7. If it says **the site sent a web page instead of the file**, the link led to the site's own page: a file host's countdown, a captcha, a **Download** button to press, or a sign-in. ODM never saves that page as your file. If Orbit asks for a new link, choose **Yes** and finish the steps in the browser. If you still have the progress window open, you can also use **Open in browser**. Without the extension, let the browser download it.
 
 ## A download starts over instead of resuming
 
@@ -37,7 +37,7 @@ Every download keeps a log of its recent events: retries, redirects, the server'
 1. Was ODM installed with the setup, with **Set up browser integration** ticked? A portable copy can't take browser downloads. Run the setup again to add it.
 2. Is the extension loaded and turned on? Look for **Orbit Download Manager** on the browser's extensions page. In Firefox, install it from addons.mozilla.org: a temporary add-on is gone after a restart. See [Browser integration](browser-integration.md).
 3. Is **Options → General → Use advanced browser integration** on, and your browser ticked under **Capture downloads from the following browsers**?
-4. Is the file's type in **Options → File types**? Only listed types are taken automatically. **Download with Orbit Download Manager** on the right-click menu takes any link.
+4. Is the file's type in **Options → File types**? Only listed types are taken automatically.
 5. Is the site in **Don't start downloading automatically from the following sites**?
 
 When none of this helps, the browser keeps the download, so nothing is lost. The extension's toolbar button says why it couldn't reach ODM; see [The browser and ODM aren't connected](browser-help.md).

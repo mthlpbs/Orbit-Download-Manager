@@ -974,6 +974,8 @@ pub enum MenuKind {
     Bar,
     /// A context menu: a right click, the Menu key, a toolbar button's drop-down.
     Context,
+    /// A context menu whose choices can be changed successively.
+    Checklist,
     /// A drop-down list's choices: a combo box's, a text box's history.
     List,
 }
@@ -1015,18 +1017,21 @@ pub fn popup<C: Clone>(
             ctx.memory_mut(|m| m.request_focus(had));
         }
     };
-    if let Some(r) = keyboard(ctx, entries, sub_key, takes_keyboard(kind)) {
-        ctx.data_mut(|d| {
-            d.remove::<usize>(sub_key);
-            d.remove::<(Option<usize>, Option<usize>)>(sub_key.with("kb"));
-        });
-        give_back(ctx);
-        return r;
-    }
+    let mut result = match keyboard(ctx, entries, sub_key, takes_keyboard(kind)) {
+        Some(PopupResult::Chosen(c)) if kind == MenuKind::Checklist => Some(c),
+        Some(r) => {
+            ctx.data_mut(|d| {
+                d.remove::<usize>(sub_key);
+                d.remove::<(Option<usize>, Option<usize>)>(sub_key.with("kb"));
+            });
+            give_back(ctx);
+            return r;
+        }
+        None => None,
+    };
     let origin = ctx
         .input(|i| i.viewport().inner_rect)
         .map_or(Pos2::ZERO, |r| r.min);
-    let mut result = None;
     // Set by the menu's windows as they draw (popup_level) when one of them has the focus.
     let window_focus = sub_key.with("window-focus");
     ctx.data_mut(|d| d.insert_temp(window_focus, false));
@@ -1052,6 +1057,13 @@ pub fn popup<C: Clone>(
         hint,
     );
     if let Some(c) = result {
+        if kind == MenuKind::Checklist {
+            let viewport = ctx.viewport_id();
+            ctx.data_mut(|d| d.insert_temp(menu_open_key(viewport), true));
+            ctx.add_plugin(MenuKeys);
+            ctx.request_repaint();
+            return PopupResult::Chosen(c);
+        }
         ctx.data_mut(|d| {
             d.remove::<usize>(sub_key);
             d.remove::<(Option<usize>, Option<usize>)>(sub_key.with("kb"));
@@ -1296,6 +1308,8 @@ pub enum PopupLook {
     Menu,
     /// A small floating window (the drop target): activated as any window, rounded corners.
     Floating,
+    /// A pill-shaped status window which keeps the active application in focus.
+    Capsule,
 }
 
 /// The builder of every borderless window of ours (a menu, the drop target): no title bar, not
@@ -1335,6 +1349,7 @@ pub fn style_popup(title: &str, look: PopupLook) -> bool {
                 ]),
             },
             PopupLook::Floating => Popup::Floating,
+            PopupLook::Capsule => Popup::Capsule,
         };
         crate::win32::popup_window(title, kind)
     }

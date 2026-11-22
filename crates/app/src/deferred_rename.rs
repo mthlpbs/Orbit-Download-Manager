@@ -1,8 +1,5 @@
-//! Safe deferred rename (`Item::rename_on_complete`) from a download's progress window.
+//! Apply saved deferred names after a download reaches 'Status::Complete'.
 //!
-//! Typing a new name while a download runs never touches the live HTTP stream, signed URL,
-//! temporary `.odm.part` state, or torrent session in flight. Instead, the chosen main name is
-//! stored on the item and applied in place once the download reaches `Status::Complete`:
 //! - Single-file downloads replace only the finalized file's main stem, keeping its real
 //!   extension (including compound archive suffixes such as `.tar.gz`).
 //! - Folder downloads that belong exclusively to one download replace the folder's name,
@@ -10,14 +7,10 @@
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use odm_extract::{VolumeKind, volume_key};
 
 use crate::model::Item;
-
-/// Idle delay after typing in the progress window's Rename box before saving automatically.
-pub const AUTOSAVE_DELAY: Duration = Duration::from_secs(3);
 
 const COMPOUND_EXTS: &[&str] = &[
     ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lz", ".tar.br",
@@ -31,7 +24,7 @@ pub enum RenameError {
     ReservedDevice,
 }
 
-/// Validate the text typed in the Rename box (and re-validate before touching disk).
+/// Validate a saved name before touching disk.
 ///
 /// - `Ok(None)`: blank / whitespace-only (clears any pending deferred rename).
 /// - `Ok(Some(clean))`: safe single path component (trimmed) ready to save.

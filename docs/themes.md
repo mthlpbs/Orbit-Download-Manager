@@ -14,10 +14,13 @@ for the classic look ([Dark mode](getting-started.md#dark-mode)).
 
 The built-in themes are **Classic** (ODM's own look, the default), **Native** (your system's
 accent colour and contrast), **High contrast**, and the style themes **Metro**, **Adwaita**,
-**Breeze**, **Luna**, **Aero**, **Aqua** and **Emerald**, each with its own control shapes and
+**Breeze**, **Luna**, **Aero**, **Aqua**, **Emerald**, **WinUI** and **SwiftUI**, each with its own control shapes and
 icons, and on Windows its own title bar. [Getting started](getting-started.md#themes) describes
 each one; the website's [Themes page](https://github.com/mthlpbs/Orbit-Download-Manager/themes.html) shows them
 all, light and dark.
+
+**WinUI** uses a Windows 11-inspired palette, compact rounded controls and the Windows title bar.
+**SwiftUI** uses a macOS-inspired palette and softer corners, with leading window controls on Windows.
 
 ## Where theme files go
 

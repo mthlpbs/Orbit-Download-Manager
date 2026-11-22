@@ -2577,13 +2577,16 @@ async fn a_resume_asks_for_its_first_part_at_once() {
     tokio::time::timeout(SETTLE, s.settled())
         .await
         .expect("every request ends");
-    // It went the way a signed link's resume goes: the original address asked again first (a new
-    // link, so a new address to save), then the parts.
+    // The stored signed target is still valid, so the first request can fetch data immediately.
+    let log = s.log();
     assert!(
-        s.log()
-            .iter()
-            .any(|e| e.range.as_deref() == Some("bytes=0-0") && e.query.is_some()),
-        "the original address wasn't asked again"
+        log.iter()
+            .any(|e| e.status == 206 && e.range.as_deref().is_some_and(|r| r != "bytes=0-0")),
+        "resume did not request a range containing file data"
+    );
+    assert!(
+        log.iter().all(|e| e.range.as_deref() != Some("bytes=0-0")),
+        "a valid signed target should not need a refresh probe"
     );
 }
 

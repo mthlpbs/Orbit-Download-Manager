@@ -49,7 +49,6 @@
 #. {n} = a number (keep the braces as they are)
 @plural	and {n} other file|and {n} other files	and {n} other file|and {n} other files
 #. count in a download's progress window
-#. a connection closed because the server allows only that many
 #. {host} = a server name such as "example.com"; {n} = a number (keep the braces as they are)
 @plural	{host} allows {n} connection|{host} allows {n} connections	{host} allows {n} connection|{host} allows {n} connections
 #. count in rssdlg.rs
@@ -191,14 +190,12 @@
 	7z and RAR archives need 7-Zip (7-zip.org), which isn't installed.	7z and RAR archives need 7-Zip (7-zip.org), which isn't installed.
 #. text in extracting archives (a download's log, the Archive password window)
 	7z and RAR archives need 7-Zip, which isn't installed	7z and RAR archives need 7-Zip, which isn't installed
-#. text in a download's progress window
-	<< Hide details	<< Hide details
+#. text in a dialog box
+#. completion dialog, a download that took less than one second
+	< 1 s	< 1 s
 #. text in the Options window
 #. Options → Accounts: what these accounts are, and the services' rule against sharing
 	A debrid service downloads a file host's link with your own paid account and gives ODM a direct link. Use only your own account: sharing an account or its links breaks the services' terms and can get it suspended. Downloads the browser already started stay as they are.	A debrid service downloads a file host's link with your own paid account and gives ODM a direct link. Use only your own account: sharing an account or its links breaks the services' terms and can get it suspended. Downloads the browser already started stay as they are.
-#. text in a download's progress window
-#. reason shown on the Rename box when the entered name ends with a period
-	A file name cannot end with a dot	A file name cannot end with a dot
 #. text in errors.rs
 #. a torrent through a debrid service: one of its files has a name that would be written outside its folder; nothing was written. {name} the file's name as the service gave it
 #. {name} = a file name (keep the braces as they are)
@@ -210,6 +207,8 @@
 #. Link grabber added a magnet link whose torrent could not be found; {error} says why
 #. {error} = an error message (keep the braces as they are)
 	A magnet link's files could not be looked up: {error}	A magnet link's files could not be looked up: {error}
+#. message or event log entry in the main window
+	A new download link is needed for {file}. Open the original web page in your default browser?	A new download link is needed for {file}. Open the original web page in your default browser?
 #. text in the settings
 #. Options → DNS: the NextDNS configuration ID typed isn't one
 	A NextDNS configuration ID is six letters and digits (0-9, a-f).	A NextDNS configuration ID is six letters and digits (0-9, a-f).
@@ -273,14 +272,15 @@
 #. message or event log entry in the main window
 #. title of the note when Tasks → Add batch download from clipboard finds nothing to download
 	Add batch download from clipboard	Add batch download from clipboard
-#. text in the Options window
-#. the trailing ... means it is still going on: keep it
-	Add browser...	Add browser...
+#. button in the Options window
+	Add browser	Add browser
 #. text in categories.rs
 	Add category	Add category
 #. text in the tray icon's menu
 #. tray submenu containing ways to add a download
 	Add download	Add download
+#. message or event log entry in the main window
+	Add downloads	Add downloads
 #. button in rssdlg.rs
 #. RSS feeds window: button that subscribes to the feed whose address is typed
 	Add feed	Add feed
@@ -624,8 +624,12 @@
 #. button in categories.rs; button in the Options window
 #. the trailing ... means it opens a window: keep it
 	Browse...	Browse...
+#. text in the Options window
+	Browser executable	Browser executable
 #. text in extension.rs
 	Browser integration isn't set up on this computer, so no browser can reach Orbit Download Manager yet.	Browser integration isn't set up on this computer, so no browser can reach Orbit Download Manager yet.
+#. text in the Options window
+	Browser name	Browser name
 #. page title in the Options window
 	Browser/System Integration	Browser/System Integration
 #. text in countries.rs
@@ -667,9 +671,11 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Canada	Canada
-#. button in the Batch download window; button in categories.rs; text in the Checksum window; button in a dialog box; button in extracting archives (a download's log, the Archive password window); button in the Find window; button in gallerydlg.rs; text in the Link grabber window; text in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in helpers.rs; button in the Options window; button in a download's progress window; text in remote.rs; button in the Scheduler window; button in the Add torrent window; button in the Download video window
+#. button in the Batch download window; button in categories.rs; text in the Checksum window; button in a dialog box; button in extracting archives (a download's log, the Archive password window); button in the Find window; button in freshlink.rs; text in freshlink.rs; button in gallerydlg.rs; text in the Link grabber window; text in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in helpers.rs; button in the Options window; button in a download's progress window; text in remote.rs; button in the Scheduler window; button in the Add torrent window; button in the Download video window
 #. button: stop downloading the update
 	Cancel	Cancel
+#. window title in a dialog box
+	Cancel downloads	Cancel downloads
 #. text in errors.rs
 	cancelled	cancelled
 #. text in errors.rs
@@ -682,7 +688,9 @@
 	Cannot read the file: {error}	Cannot read the file: {error}
 #. text in errors.rs
 	cannot resume: {detail}	cannot resume: {detail}
-#. group box title in the Options window; text in the Options window
+#. window title in the Options window
+	Capture by browser	Capture by browser
+#. text in the Options window; group box title in the Options window
 	Capture downloads from the following browsers:	Capture downloads from the following browsers:
 #. text in extension.rs
 #. the headline of the window that offers the browser extension
@@ -792,6 +800,8 @@
 #. text in the Download video window
 	Choose a yt-dlp executable in yt-dlp settings.	Choose a yt-dlp executable in yt-dlp settings.
 #. text in the Options window
+	Choose an executable	Choose an executable
+#. text in the Options window
 #. Options → Sites Logins → Cookies for video sites: the title of the window, and the tooltip of the button, that pick a browser profile's folder
 	Choose the profile's folder	Choose the profile's folder
 #. text in helpers.rs
@@ -848,6 +858,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Colombia	Colombia
+#. text in the Options window
+	Command line arguments	Command line arguments
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Comoros	Comoros
@@ -864,11 +876,11 @@
 #. text in the Options window
 #. Options → DNS settings: NextDNS's own configuration ID (optional)
 	Configuration ID:	Configuration ID:
+#. button in the Options window
+#. the trailing ... means it opens a window: keep it
+	Configure browsers...	Configure browsers...
 #. tab in the main window
 	Configured download	Configured download
-#. text in a download's progress window
-#. verb: button that saves the deferred rename in the progress window
-	Confirm	Confirm
 #. text in the Options window
 	Confirm before deleting downloads	Confirm before deleting downloads
 #. window title in a dialog box
@@ -890,10 +902,14 @@
 #. text in the Options window
 #. tab title: connection settings
 	Connection	Connection
+#. text in a download's progress window
+	Connections	Connections
 #. page title in the Options window
 	Connections and Limits	Connections and Limits
 #. text in the Options window
 	Connections:	Connections:
+#. button in freshlink.rs
+	Continue with new download	Continue with new download
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Cook Islands	Cook Islands
@@ -913,13 +929,15 @@
 	Cookies, format, quality, embedding and save settings come from your yt-dlp configuration file.	Cookies, format, quality, embedding and save settings come from your yt-dlp configuration file.
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Copied to the clipboard.	Copied to the clipboard.
-#. button in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+#. button in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in a download's Properties window
 	Copy	Copy
 #. button in the Download video window
 	Copy as cookies.txt	Copy as cookies.txt
 #. button in the Options window
 #. button: copy the sign-in code
 	Copy code	Copy code
+#. text in standard windows
+	Copy link	Copy link
 #. button in the Options window
 	Copy path	Copy path
 #. button in crashui.rs
@@ -964,8 +982,6 @@
 	Customize keys to prevent or force downloading with ODM	Customize keys to prevent or force downloading with ODM
 #. text in the Options window
 	Customize ODM Download panels in browsers	Customize ODM Download panels in browsers
-#. text in the Options window
-	Customize ODM menu items in context menu of browsers	Customize ODM menu items in context menu of browsers
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Cyprus	Cyprus
@@ -1048,6 +1064,8 @@
 #. text in the Add torrent window
 #. the DHT (finding peers without trackers) is turned off in Torrent settings
 	DHT off	DHT off
+#. window title in freshlink.rs
+	Different download link	Different download link
 #. text in errors.rs
 #. {error} = an error message (keep the braces as they are)
 	disk error: {error}	disk error: {error}
@@ -1172,14 +1190,12 @@
 #. the trailing ... means it opens a window: keep it
 	Download...	Download...
 #. text in a download's progress window
-#. label before the amount received so far
-#. column title: bytes this connection received
 	Downloaded	Downloaded
 #. page title in the Options window
 	Downloaded file types	Downloaded file types
 #. text in a dialog box
-#. {size} = a file size such as "4.2 MB"; {bytes} = a number of bytes (keep the braces as they are)
-	Downloaded {size} ({bytes} Bytes)	Downloaded {size} ({bytes} Bytes)
+#. {size} = a file size such as "4.2 MB" (keep the braces as they are)
+	Downloaded {size}	Downloaded {size}
 #. item in the Categories tree in the download list; value in a column's filter list in the download list; text in remote.rs
 #. a download's status (state it is in, not a command)
 	Downloading	Downloading
@@ -1229,7 +1245,7 @@
 #. text in droptarget.rs
 	Drag links here to download them	Drag links here to download them
 #. text in a dialog box
-	Drag the file into a folder or an app. Right-click for the File Explorer menu.	Drag the file into a folder or an app. Right-click for the File Explorer menu.
+	Drag the file into a folder or an app. Click for file actions.	Drag the file into a folder or an app. Click for file actions.
 #. message or event log entry in the main window
 	Dragged out of Download complete and moved to a place ODM couldn't learn	Dragged out of Download complete and moved to a place ODM couldn't learn
 #. message or event log entry in the main window
@@ -1441,6 +1457,8 @@
 #. noun: a file of no known type
 	File	File
 #. text in a dialog box
+	File actions	File actions
+#. text in a dialog box
 #. window title: the question asked when the name typed in Download File Info's Save As is a file already there
 	File already exists	File already exists
 #. text in a dialog box
@@ -1456,8 +1474,6 @@
 	File name or part of the name	File name or part of the name
 #. window title in a download's Properties window
 	File Properties	File Properties
-#. text in a download's progress window
-	File size	File size
 #. text in the Options window
 #. tab title
 	File types	File types
@@ -1710,6 +1726,8 @@
 #. text in the queues
 #. what the computer does when the queue is done (verb: hibernate it)
 	Hibernate	Hibernate
+#. text in a download's progress window
+	Hide details	Hide details
 #. button in a download's progress window
 	Hide tab	Hide tab
 #. text in a download's progress window; text in standard windows
@@ -1798,9 +1816,6 @@
 #. a country's name (where a download's server is)
 	Indonesia	Indonesia
 #. text in a download's progress window
-#. column title: what the connection is doing
-	Info	Info
-#. text in a download's progress window
 #. the torrent's identifier
 	Info hash	Info hash
 #. text in extracting archives (a download's log, the Archive password window)
@@ -1816,6 +1831,8 @@
 #. link (opens a web page) in extension.rs
 #. link in the browser extension's window: the tutorial that adds it without the browser's store
 	Install it by hand	Install it by hand
+#. text in the Options window
+	Install the Orbit extension in the added browser.	Install the Orbit extension in the added browser.
 #. text in extracting archives (a download's log, the Archive password window)
 #. in the "7-Zip needed" window, under why (Linux: 7-Zip comes from the distribution's packages, named 7zip or p7zip)
 	Install your system's 7zip (or p7zip) package, then right-click the download and choose Extract.	Install your system's 7zip (or p7zip) package, then right-click the download and choose Extract.
@@ -1985,6 +2002,8 @@
 	Latvia	Latvia
 #. text in the Options window
 	Launch Orbit Download Manager on startup	Launch Orbit Download Manager on startup
+#. text in the Options window
+	Leave the executable blank to turn off scanning.	Leave the executable blank to turn off scanning.
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Lebanon	Lebanon
@@ -2056,6 +2075,8 @@
 #. text in the Add torrent window
 #. where a magnet's peers came from: computers on your own network; {peers} = "3 peers"
 	Local network: {peers}	Local network: {peers}
+#. text in whereis.rs
+	Location unavailable	Location unavailable
 #. text in the Batch download window; text in a dialog box; text in a download's Properties window
 #. noun: the user name for the server (an input box follows)
 #. noun: the user name and password section
@@ -2292,7 +2313,6 @@
 #. a country's name (where a download's server is)
 	Myanmar	Myanmar
 #. text in a download's progress window
-#. column title: connection number (abbreviation of Number)
 	N.	N.
 #. text in the Link grabber window; text in the Add torrent window
 #. column title: file name
@@ -2343,6 +2363,8 @@
 	New code	New code
 #. text in the tray icon's menu
 	New download	New download
+#. message or event log entry in the main window
+	New download link needed	New download link needed
 #. text in the Options window
 	New exception	New exception
 #. text in the Options window
@@ -2366,7 +2388,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Niue	Niue
-#. button in a dialog box; text in a download's progress window
+#. button in a dialog box
 	No	No
 #. text in a dialog box
 	No addresses yet	No addresses yet
@@ -2378,6 +2400,8 @@
 	No browser's extension has connected yet	No browser's extension has connected yet
 #. text in the Download video window
 	No configuration file selected	No configuration file selected
+#. text in a download's progress window
+	No connection activity	No connection activity
 #. text in torrent downloads
 #. an error: the app has no folder for its own data
 	no data folder	no data folder
@@ -2632,6 +2656,8 @@
 	Open magnet links and .torrent files with Orbit Download Manager	Open magnet links and .torrent files with Orbit Download Manager
 #. text in the tray icon's menu
 	Open Orbit Download Manager	Open Orbit Download Manager
+#. button in a download's Properties window
+	Open page	Open page
 #. text in extension.rs
 #. step 2 of turning on the Safari extension; Cmd is the Command key
 	Open Safari's settings (Cmd+,).	Open Safari's settings (Cmd+,).
@@ -2670,7 +2696,7 @@
 #. Video helpers: {version} = the version of ODM's own copy
 #. {version} = a version number (keep the braces as they are)
 	Orbit copy {version}: {path}	Orbit copy {version}: {path}
-#. message or event log entry in the main window; window title in a dialog box; text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+#. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Orbit Download Manager	Orbit Download Manager
 #. text in crashui.rs
 #. crash report window heading: ODM crashed and is gone
@@ -2699,6 +2725,8 @@
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. {version} = a version number (keep the braces as they are)
 	Orbit Download Manager {version} is available (released {date}).	Orbit Download Manager {version} is available (released {date}).
+#. text in the Options window
+	Orbit runs this program when a download finishes. Use [File] where the downloaded file path belongs in your arguments. Orbit appends the path when [File] is omitted.	Orbit runs this program when a download finishes. Use [File] where the downloaded file path belongs in your arguments. Orbit appends the path when [File] is omitted.
 #. text in the Download video window
 	Output container	Output container
 #. text in the Link grabber window
@@ -2911,7 +2939,7 @@
 #. event log entry: Reannounce failed, with the reason
 #. {error} = an error message (keep the braces as they are)
 	Reannounce failed: {error}	Reannounce failed: {error}
-#. text in a download's progress window
+#. text in freshlink.rs; text in a download's progress window
 #. column title: how much came from the peer
 	Received	Received
 #. text in a download's progress window
@@ -2957,6 +2985,8 @@
 #. remote control page (on a phone): button: remove a download from the list
 #. RSS feeds window: unsubscribe from the selected feed
 	Remove	Remove
+#. button in the Options window
+	Remove added browser	Remove added browser
 #. text in the Scheduler window
 	Remove from the queue	Remove from the queue
 #. text in a dialog box
@@ -2966,13 +2996,14 @@
 #. remote control page (on a phone): question before removing a download; {name} its file name
 #. {name} = a file name (keep the braces as they are)
 	Remove {name} from the list?	Remove {name} from the list?
-#. text in a download's progress window; text in torrent_rename.rs
-#. noun: label before the deferred new file or folder name in the progress window
+#. text in torrent_rename.rs
 #. noun: label before the new file or folder name in Add torrent
 	Rename	Rename
 #. text in the Batch download window
 #. group box title: what the * in the address is replaced with (numbers or letters)
 	Replace asterisk to	Replace asterisk to
+#. text in freshlink.rs
+	Replacement link received	Replacement link received
 #. text in crashui.rs
 #. crash report window button: start ODM again
 	Restart ODM	Restart ODM
@@ -2985,7 +3016,6 @@
 #. verb: continue the download
 	Resume	Resume
 #. text in a download's progress window
-#. label: whether the server lets a stopped download continue (Yes / No)
 	Resume capability	Resume capability
 #. text in the Options window
 #. link after "Download complete is snoozed until 14:30": ends the snooze now
@@ -2997,7 +3027,6 @@
 #. button: check for updates again
 	Retry	Retry
 #. text in a download's progress window
-#. a connection's state: it failed and tries again, with the reason
 #. {error} = an error message (keep the braces as they are)
 	Retrying: {error}	Retrying: {error}
 #. text in countries.rs
@@ -3062,6 +3091,8 @@
 	Save	Save
 #. text in a dialog box
 	Save As	Save As
+#. message or event log entry in the main window
+	Save download list	Save download list
 #. text in gallerydlg.rs; text in the Options window; text in the Add torrent window; text in the Download video window
 #. tab title: where downloads are saved
 	Save to	Save to
@@ -3075,16 +3106,17 @@
 #. Link grabber: the folder the package's files go to (a label before its box)
 #. RSS feeds window, Download rules: the folder the rule's torrents go to
 	Save to:	Save to:
-#. text in a download's progress window
-#. status shown in green beside the Rename box once the new name is saved
-	Saved	Saved
 #. text in a dialog box; text in a download's progress window
 #. label over the folder the downloads were saved in
 #. label before the folder the torrent is saved in
 	Saved in	Saved in
+#. text in the Options window
+	Scanner executable	Scanner executable
 #. tab in the Scheduler window
 #. noun: tab title; when the queue starts and stops
 	Schedule	Schedule
+#. window title in a dialog box
+	Scheduled power action	Scheduled power action
 #. window title in the Scheduler window; text in the tray icon's menu
 #. noun: the tool that starts and stops queues on time
 #. noun: opens the Scheduler (the tool that starts queues on time)
@@ -3140,7 +3172,6 @@
 #. a country's name (where a download's server is)
 	Serbia	Serbia
 #. text in a dialog box; text in the Options window; text in a download's progress window
-#. label before where a download's server is (its country and round trip)
 	Server	Server
 #. text in the Options window; text in a download's Properties window
 	Server:	Server:
@@ -3220,7 +3251,7 @@
 #. text in the Download video window
 	Show all formats	Show all formats
 #. text in a download's progress window
-	Show details >>	Show details >>
+	Show details	Show details
 #. checkbox in the Options window; checkbox in a download's progress window
 	Show download complete dialog	Show download complete dialog
 #. checkbox in the Options window
@@ -3412,14 +3443,12 @@
 #. checkbox in the Scheduler window
 	Start download on Orbit Download Manager startup	Start download on Orbit Download Manager startup
 #. checkbox in the Options window
-	Start downloading immediately while displaying "Download File Info" dialog	Start downloading immediately while displaying "Download File Info" dialog
+	Start immediately while Download File Info is open	Start immediately while Download File Info is open
 #. text in the tray icon's menu
 	Start main queue	Start main queue
 #. text in remote.rs
 #. remote control page (on a phone): "When" choice: start the download at once
 	Start now	Start now
-#. text in a download's progress window
-	Start positions and download progress by connections	Start positions and download progress by connections
 #. checkbox in a dialog box
 	Start the queue now	Start the queue now
 #. message or event log entry in the main window
@@ -3448,7 +3477,6 @@
 #. column title: the account's state (premium, days left)
 	State	State
 #. text in the Link grabber window; group box title in the Options window; text in a download's progress window; text in the Scheduler window
-#. noun: label before the download's state
 #. column title: the download's state
 	Status	Status
 #. text in a download's Properties window
@@ -3732,9 +3760,6 @@
 	The list could not be saved: {error}	The list could not be saved: {error}
 #. text in whereis.rs
 	the local network	the local network
-#. text in a download's progress window
-#. reason shown on the Rename box when the entered name exceeds the length limit
-	The name is too long	The name is too long
 #. text in errors.rs; text in torrent downloads
 #. an error: the network adapter chosen in Options (a VPN's, usually) is off or gone; {adapter} its name
 	the network adapter {adapter} is not connected	the network adapter {adapter} is not connected
@@ -3883,8 +3908,6 @@
 #. message or event log entry in the main window
 #. in the empty download list, under its title
 	This category or queue holds no downloads yet.	This category or queue holds no downloads yet.
-#. text in a download's progress window
-	This character is not allowed in a file name	This character is not allowed in a file name
 #. text in the Options window
 #. Options → Remote → Pair a device: the code ran out (10 minutes, or 5 wrong tries)
 	This code can't be used any more.	This code can't be used any more.
@@ -3940,15 +3963,14 @@
 #. text in extension.rs
 #. a check of Test browser integration: a portable copy can't be connected
 	This is the installed copy, not a portable one	This is the installed copy, not a portable one
+#. text in freshlink.rs
+	This link is for a different file. Choose what to do next.	This link is for a different file. Choose what to do next.
 #. text in playlistdlg.rs
 #. in Download video, a playlist or channel that lists no video
 	This list has no videos	This list has no videos
 #. text in the Add torrent window
 #. a magnet link's lookup, after 30 seconds: it can't find any peer at all
 	This magnet link names no trackers and the DHT is off, so no peer can be found.	This magnet link names no trackers and the DHT is off, so no peer can be found.
-#. text in a download's progress window
-#. reason shown on the Rename box when the entered name is a reserved device name on Windows (CON, NUL, COM1…)
-	This name is reserved by Windows	This name is reserved by Windows
 #. tooltip (why a control is greyed) in the Download video window
 #. why "Embed chapters" is greyed: ffmpeg (a helper program) is not installed
 #. why "Embed subtitles" is greyed: ffmpeg (a helper program) is not installed
@@ -4005,8 +4027,11 @@
 #. text in the Scheduler window
 #. tooltip on the Scheduler's "Wake the computer to run this queue" while "Start download at" is off
 	Tick "Start download at" first: the computer is woken for the start time	Tick "Start download at" first: the computer is woken for the start time
-#. text in a download's progress window; text in the Scheduler window
+#. text in the Scheduler window
 	Time left	Time left
+#. text in a dialog box
+#. {time} = a time of day (keep the braces as they are)
+	Time spent: {time} · Average speed: {speed}	Time spent: {time} · Average speed: {speed}
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Timor-Leste	Timor-Leste
@@ -4063,7 +4088,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Trinidad and Tobago	Trinidad and Tobago
-#. button in helpers.rs
+#. button in freshlink.rs; button in helpers.rs
 	Try again	Try again
 #. text in errors.rs
 #. what to do when a helper couldn't be downloaded because its server limits requests; {name} = yt-dlp, ffmpeg or gallery-dl; {helpers} and {other} = the buttons Helpers and Use another program
@@ -4186,10 +4211,8 @@
 #. text in a download's Properties window
 #. the web page is not known
 	Unknown	Unknown
-#. text in a dialog box; text in a download's progress window; text in whereis.rs
+#. text in a dialog box; text in a download's progress window
 #. the reason a download failed is not known
-#. where a download's server is: not known (no address seen)
-#. where a download's server is: an address the location table doesn't place
 	unknown	unknown
 #. text in finish.rs
 #. Snooze menu of the Download complete window: show no Download complete window until ODM is started again
@@ -4333,8 +4356,23 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Virgin Islands (U.S.)	Virgin Islands (U.S.)
+#. text in scanner.rs
+	Virus check failed	Virus check failed
+#. text in scanner.rs
+	Virus check in progress	Virus check in progress
+#. text in scanner.rs
+	Virus check passed	Virus check passed
+#. window title in the Options window
+	Virus checking	Virus checking
 #. text in the Options window
 	Virus checking settings	Virus checking settings
+#. text in scanner.rs
+	Virus scan queued	Virus scan queued
+#. text in scanner.rs
+	Virus scanner finished	Virus scanner finished
+#. text in scanner.rs
+#. {error} = an error message (keep the braces as they are)
+	Virus scanner reported an error: {error}	Virus scanner reported an error: {error}
 #. text in extracting archives (a download's log, the Archive password window)
 #. why an archive wasn't extracted (after "Couldn't extract {name}: "); {n} is the volume's number
 #. {n} = a number (keep the braces as they are)
@@ -4353,9 +4391,14 @@
 #. a download's status (state it is in, not a command): waiting in a queue for its turn
 #. a download's status (state it is in, not a command): waiting in a queue
 	Waiting	Waiting
+#. text in freshlink.rs
+	Waiting for	Waiting for
+#. text in freshlink.rs
+	Waiting for a download link	Waiting for a download link
 #. message or event log entry in the main window
-#. event log: after Refresh download address, the download waits for the browser's next download of the same file, whose address it takes
 	Waiting for a new address from the browser	Waiting for a new address from the browser
+#. text in the download list (sizes, speeds, status)
+	Waiting for a new download link	Waiting for a new download link
 #. text in the Options window
 #. Options → Remote → Pair a device: how long the code stays valid; {time} = minutes:seconds ("9:58")
 #. {time} = a time of day (keep the braces as they are)
@@ -4444,7 +4487,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Yemen	Yemen
-#. button in a dialog box; text in a download's progress window
+#. button in a dialog box
 	Yes	Yes
 #. button in helpers.rs
 #. the first start's helpers window: download yt-dlp and ffmpeg (the recommended answer)
@@ -4532,6 +4575,8 @@
 #. text in the Options window
 #. \\n starts a new line: break lines where they fit the translation
 	ZIP, 7Z, RAR, TAR, GZ and XZ; a split archive (.part1.rar, .7z.001) once\nevery volume is in. A file there already is kept: the new one is numbered.	ZIP, 7Z, RAR, TAR, GZ and XZ; a split archive (.part1.rar, .7z.001) once\nevery volume is in. A file there already is kept: the new one is numbered.
+#. text in a download's progress window
+	{active} of {total} receiving	{active} of {total} receiving
 #. text in the Options window
 #. Options → Network adapter: an adapter with no address now (a VPN switched off, a cable out); {adapter} its name
 	{adapter} (not connected)	{adapter} (not connected)
@@ -4573,7 +4618,7 @@
 #. text in the Options window
 #. Options → Remote → Pair a device: done; {device} = the name it was given
 	{device} is paired. It can control ODM now.	{device} is paired. It can control ODM now.
-#. text in remote.rs
+#. text in a download's progress window; text in remote.rs
 #. remote control page (on a phone): progress; {done} and {size} are sizes ("1.2 MB of 7.5 MB")
 #. {size} = a file size such as "4.2 MB" (keep the braces as they are)
 	{done} of {size}	{done} of {size}
@@ -4637,8 +4682,8 @@
 #. {host} = a server name such as "example.com" (keep the braces as they are)
 	{host} refused the request ({status}): too many requests from your network for now	{host} refused the request ({status}): too many requests from your network for now
 #. text in the download list (sizes, speeds, status)
-#. {h} = hours; {m} = minutes (keep the braces as they are)
-	{h} hour(s) {m} min	{h} hour(s) {m} min
+#. {h} = hours; {m} = minutes; {s} = seconds (keep the braces as they are)
+	{h} h {m} m {s} s	{h} h {m} m {s} s
 #. text in errors.rs
 #. an error: the server's address is IPv6 (or IPv4) and the chosen network adapter has none of that kind; {ip} the address, {adapter} the adapter's name
 	{ip} can't be reached through {adapter}: it has no address of that kind (IPv4 or IPv6)	{ip} can't be reached through {adapter}: it has no address of that kind (IPv4 or IPv6)
@@ -4653,7 +4698,7 @@
 	{month} {year}	{month} {year}
 #. text in the download list (sizes, speeds, status)
 #. {m} = minutes; {s} = seconds (keep the braces as they are)
-	{m} min {s} sec	{m} min {s} sec
+	{m} m {s} s	{m} m {s} s
 #. text in the Add torrent window
 #. the torrent's name, then {files} = "3 files" and {size} = its total size
 #. {name} = a file name; {size} = a file size such as "4.2 MB" (keep the braces as they are)
@@ -4686,6 +4731,9 @@
 #. a number of connections the app learned by itself for a server
 #. {n} = a number (keep the braces as they are)
 	{n} (auto)	{n} (auto)
+#. text in a dialog box
+#. {n} = a number (keep the braces as they are)
+	{n} KB	{n} KB
 #. text in playlistdlg.rs
 #. in Download video for a playlist: how many videos are ticked, of how many
 #. {n} = a number (keep the braces as they are)
@@ -4775,7 +4823,7 @@
 	{streams} in one {container} file	{streams} in one {container} file
 #. text in the download list (sizes, speeds, status)
 #. {s} = seconds (keep the braces as they are)
-	{s} sec	{s} sec
+	{s} s	{s} s
 #. message or event log entry in the main window
 #. RSS feeds window, under the rules: {title} was added by the rule {rule}
 	{title}: added by {rule}	{title}: added by {rule}
@@ -4942,6 +4990,9 @@ extension	Hold Alt while clicking a link to let the browser download it.	Hold Al
 #. text in the browser extension
 #. link under a connection problem in the toolbar button's popup, to the help page's section for it
 extension	How to fix it	How to fix it
+#. text in the browser extension
+#. Shown when Instagram takes too long to return details for the selected video.
+extension	Instagram did not respond in time. Retry while this video is playing.	Instagram did not respond in time. Retry while this video is playing.
 #. text in the browser extension
 #. pairing failed for another reason
 extension	It didn't work. Try again.	It didn't work. Try again.
@@ -5298,9 +5349,6 @@ menu	&Pause All	&Pause All
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	&Remove	&Remove
 #. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-menu	&Report a problem	&Report a problem
-#. menu command in the main window
 #. header menu: put the columns back as they first were (order, widths, all shown)
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	&Reset columns	&Reset columns
@@ -5311,11 +5359,7 @@ menu	&Reset columns	&Reset columns
 menu	&RSS feeds...	&RSS feeds...
 #. menu command in the main window
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-menu	&Scheduler and queues	&Scheduler and queues
-#. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-#. the trailing ... means it opens a window: keep it
-menu	&Settings...	&Settings...
+menu	&Settings	&Settings
 #. menu command in a download's progress window
 #. right-click menu of a download window's tab row: bring back the tabs taken off with "Hide tab"
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
@@ -5332,18 +5376,14 @@ menu	&Stop All	&Stop All
 menu	&Stop Download	&Stop Download
 #. menu command in the main window
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
+menu	&Torrent	&Torrent
+#. menu command in the main window
+#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 #. the trailing ... means it opens a window: keep it
 menu	&Torrent file...	&Torrent file...
 #. menu command in the main window
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-#. the trailing ... means it opens a window: keep it
-menu	&Torrent...	&Torrent...
-#. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	&Tray icon	&Tray icon
-#. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-menu	&Tutorials	&Tutorials
 #. menu command in standard windows
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	&Undo	&Undo
@@ -5355,9 +5395,6 @@ menu	&URL...	&URL...
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 #. the trailing ... means it opens a window: keep it
 menu	&Video download...	&Video download...
-#. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-menu	&Video downloads	&Video downloads
 #. menu command in the main window
 #. View → Window system: Wayland's own windows (the name of a Linux display system, usually kept as is)
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
@@ -5372,8 +5409,7 @@ menu	&Window system	&Window system
 menu	&X11 (XWayland)	&X11 (XWayland)
 #. menu command in the main window
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-#. the trailing ... means it opens a window: keep it
-menu	&yt-dlp...	&yt-dlp...
+menu	&YT-DLP	&YT-DLP
 #. menu command in the main window
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 #. the trailing ... means it opens a window: keep it
@@ -5525,9 +5561,6 @@ menu	First and last pieces first	First and last pieces first
 #. noun: the list's font (submenu)
 menu	Font	Font
 #. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-menu	H&elp contents	H&elp contents
-#. menu command in the main window
 menu	Hide drop target	Hide drop target
 #. menu command in the main window
 #. View → Theme: black and white with strong edges, for low vision
@@ -5607,9 +5640,6 @@ menu	OpenGL's first frame didn't show within 10 seconds	OpenGL's first frame did
 #. View → Draw with: a greyed note; why ODM no longer draws with OpenGL: ODM crashed or was closed while starting with it
 menu	OpenGL's last start ended before its first frame	OpenGL's last start ended before its first frame
 #. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-menu	Orbit Download Manager &Home Page	Orbit Download Manager &Home Page
-#. menu command in the main window
 #. what double-clicking a download does — noun: show its properties
 #. noun: opens the download's Properties window
 #. noun: opens the category's properties
@@ -5666,9 +5696,6 @@ menu	Select &all	Select &all
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	Show &categories	Show &categories
 #. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-menu	Show &drop target	Show &drop target
-#. menu command in the main window
 menu	Show Orbit Download Manager	Show Orbit Download Manager
 #. menu command in the main window
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
@@ -5684,15 +5711,11 @@ menu	Stop	Stop
 #. menu command in the main window
 menu	Stop Download	Stop Download
 #. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-menu	Support &Orbit	Support &Orbit
+menu	SwiftUI	SwiftUI
 #. menu command in the main window
 #. View menu: submenu choosing how the text is drawn (smooth or classic)
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	Te&xt	Te&xt
-#. menu command in the main window
-#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
-menu	Tell a &friend	Tell a &friend
 #. menu command in the main window
 #. View → Draw with: a greyed note under "… didn't start here"; why: the graphics card stopped working twice (a driver update or reset)
 menu	The graphics card was lost twice in 10 minutes	The graphics card was lost twice in 10 minutes
@@ -5727,6 +5750,8 @@ menu	Vulkan didn't start here: OpenGL draws	Vulkan didn't start here: OpenGL dra
 #. menu command in the main window
 #. View → Draw with: a greyed note; Vulkan draws the windows through a software renderer instead of a graphics card
 menu	Vulkan draws with a software renderer	Vulkan draws with a software renderer
+#. menu command in the main window
+menu	WinUI	WinUI
 #. toolbar button in the main window
 toolbar	Add Torrent	Add Torrent
 #. toolbar button in the main window
@@ -5762,10 +5787,16 @@ unit	{n} GB	{n} GB
 unit	{n} KB	{n} KB
 #. unit after a number in the download list (sizes, speeds, status)
 #. {n} = a number (keep the braces as they are)
+unit	{n} KB/s	{n} KB/s
+#. unit after a number in the download list (sizes, speeds, status)
+#. {n} = a number (keep the braces as they are)
 unit	{n} KB/sec	{n} KB/sec
 #. unit after a number in the download list (sizes, speeds, status)
 #. {n} = a number (keep the braces as they are)
 unit	{n} MB	{n} MB
+#. unit after a number in the download list (sizes, speeds, status)
+#. {n} = a number (keep the braces as they are)
+unit	{n} MB/s	{n} MB/s
 #. unit after a number in the download list (sizes, speeds, status)
 #. {n} = a number (keep the braces as they are)
 unit	{n} MB/sec	{n} MB/sec

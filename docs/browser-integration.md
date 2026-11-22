@@ -172,9 +172,7 @@ This needs nothing more from you: the extension already sees what the browser do
 to hand downloads over. What it notes stays in the browser's memory and is forgotten when the
 browser closes.
 
-## Right-click: Download with Orbit Download Manager
-
-Right-click a link, a video, a sound or a picture and choose **Download with Orbit Download Manager**. ODM downloads it whatever its type: you asked for it, so the file types list and the excluded sites don't apply here (they only decide which downloads ODM takes over by itself). A video that plays as a stream goes to the **Download video** window with the stream its player loaded (HLS or DASH), as the [button over videos](#the-download-button-over-videos) sends it, with your cookies for the stream's server and what the browser sent with the stream (its referrer and origin, else the page as the referrer).
+## Right-click: collect links
 
 Select part of a page and right-click it for **Download selected links with Orbit Download Manager**, or right-click the page for **Download all links with Orbit Download Manager**: the links open in **[Link grabber](link-grabber.md)**, sorted into packages, where you tick the ones you want. A page with tens of thousands of links works too: the extension sends a long list in parts, and Link grabber shows it once they are all in.
 
@@ -183,6 +181,8 @@ If ODM can't be reached when you choose one of these, the help page opens at the
 ## The download button over videos
 
 Point at a video to show the Orbit mark. On YouTube, this also works over a single video's thumbnail before its inline preview plays. Hover over the mark to reveal the download button and the quality picker arrow. Click **Download** to start the default quality as soon as Orbit finds it. The download goes to the queue if **Do not start downloading, only add files to the queue** is enabled. A video that plays a plain file downloads directly. If the lookup cannot offer a quality, the button opens the **Download video from a page** window with more information.
+
+On Instagram, you can use the button from the feed or Reels view. Orbit first checks for a complete video that belongs to the selected player. If the lookup times out, keep the picker open and choose **Retry** while the video plays.
 
 It takes the video you clicked: its own file when it plays one, or the stream the player loaded (HLS or DASH), else the page. In a feed it takes the post the video sits in. When ODM finds nothing there (a feed that names no post, a post or a site yt-dlp can't read, such as Douyin's recommended videos), the button offers what the tab played for that video instead: the file or the stream whose length is the video's, never the next video the feed loaded meanwhile. When more than one could be it, it says **Can't tell which video this is** rather than guess; the toolbar button's [Media on this page](#media-on-this-page) lists what the page loaded. Embedded players work too, and your sign-in for the site, the page that embeds the player and your browser's User-Agent go with it, so videos for members, or that play only on the site that embeds them, can be downloaded. A stream goes with what the browser sent when the player asked for it, its referrer, its origin and its cookies (a player embedded from another site may have cookies the browser keeps for that page only), and ODM sends them again with each of its playlists and pieces: a site's video server that serves its own pages' players only lets ODM through as well. A video the site names (YouTube, Vimeo and the others yt-dlp reads) keeps its own title; a stream known by no title of its own (its address is only `playlist.m3u8`) is named after the page you're on, without the site's name at its end: on a page titled `A film | Example`, it's `A film.mp4`, even when the player is embedded from another site. Sound players get the button too.
 

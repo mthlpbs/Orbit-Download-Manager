@@ -40,6 +40,9 @@ try {
           if (message.type === "video-pick") {
             return new Promise((resolve) => { window.finishPick = resolve; });
           }
+          if (message.type === "video-played" && window.deferPlayed) {
+            return new Promise((resolve) => { window.finishPlayed = resolve; });
+          }
           return { ok: true, on: true, compact: Boolean(window.testCompact) };
         },
       },
@@ -107,14 +110,91 @@ try {
       asked: window.orbitMessages.find((m) => m.type === "video-lookup"),
       sent: window.orbitMessages.find((m) => m.type === "video"),
     }));
-    assert.equal(asked.url, post);
-    assert.equal(asked.src, "", "look up the post before falling back to its media");
+    if (file) assert.equal(asked, undefined, "Instagram uses the player's existing file");
+    else assert.deepEqual([asked.url, asked.src], [post, ""], "look up a post with no file");
     assert.equal(sent.url, post);
     assert.equal(sent.src, file || "");
     assert.equal(Boolean(sent.direct), Boolean(file));
     assert.equal(page.url(), feed, "downloading from the feed does not navigate to the post");
     await page.mouse.move(400, 150);
   }
+
+  // Instagram's Reels feed can replace a video element while a lookup is pending.
+  // Keep the panel on the original video and use the media the browser matched to it.
+  const reelFeed = "https://www.instagram.com/reels/";
+  const player = '<article id="player" style="top:90px"><video></video></article>';
+  await load(player + '<div style="height:1200px"></div>', {}, false, reelFeed);
+  await page.evaluate(() => {
+    window.deferPlayed = true;
+    const video = document.querySelector("video");
+    Object.defineProperties(video, {
+      currentSrc: { value: "blob:https://www.instagram.com/selected" },
+      videoHeight: { value: 720 },
+      duration: { value: 23.8 },
+    });
+  });
+  await page.mouse.move(180, 150);
+  await pill.locator(".go").hover();
+  await arrow.click();
+  await menu.locator(".skrow").first().waitFor();
+  await page.waitForFunction(() => typeof window.finishPlayed === "function");
+  await page.evaluate(() => {
+    document.querySelector("video").replaceWith(document.createElement("video"));
+    window.scrollTo(0, 50);
+  });
+  await nextPaint();
+  assert.equal(await menu.isVisible(), true, "a feed repaint keeps the explicitly opened panel");
+  const matched = "https://scontent.cdninstagram.com/reel.mp4?sig=fixture";
+  await page.evaluate((url) => window.finishPlayed({ played: { url, ext: "mp4", height: 720, duration: 23.8 } }), matched);
+  await menu.locator(".confirm").click();
+  await page.waitForFunction((src) => window.orbitMessages.some((m) => m.type === "video" && m.src === src && m.direct), matched);
+  assert.equal(page.url(), reelFeed);
+  assert.equal(await page.evaluate(() => window.orbitMessages.some((m) => m.type === "video-lookup")), false);
+
+  // The feed's preloaded progressive file must belong to the selected poster.
+  await load(player, {}, false, reelFeed);
+  await page.evaluate((url) => {
+    const poster = "https://scontent.cdninstagram.com/selected.jpg?size=720";
+    document.querySelector("video").poster = poster;
+    const preload = document.createElement("script");
+    preload.type = "application/json";
+    preload.textContent = JSON.stringify([
+      { display_url: poster, video_versions: [{ url, height: 720 }] },
+      { display_url: "https://scontent.cdninstagram.com/another.jpg", video_versions: [{ url: "https://scontent.cdninstagram.com/wrong.mp4", height: 1080 }] },
+    ]);
+    document.head.append(preload);
+  }, matched);
+  await page.mouse.move(180, 150);
+  await pill.locator(".go").hover();
+  await arrow.click();
+  await menu.locator(".confirm").click();
+  await page.waitForFunction((src) => window.orbitMessages.some((m) => m.type === "video" && m.src === src && m.direct), matched);
+  assert.equal(page.url(), reelFeed);
+
+  const post = "https://www.instagram.com/reel/BrowserOnly123/";
+  await page.route(post, (route) => route.fulfill({
+    contentType: "text/html",
+    body: `<head><meta property="og:url" content="${post}">
+      <meta content="${matched}&amp;rendition=original" property="og:video:secure_url"></head>`,
+  }));
+  await load(player.replace("</article>", `<a href="${post}"><time>1d</time></a></article>`), {}, false, reelFeed);
+  await page.mouse.move(180, 150);
+  await pill.locator(".go").hover();
+  await arrow.click();
+  await menu.locator(".confirm").click();
+  await page.waitForFunction((src) => window.orbitMessages.some((m) => m.type === "video" && m.src === src && m.direct), matched + "&rendition=original");
+  assert.equal(page.url(), reelFeed, "the browser can recover a reel using its metadata without navigating");
+
+  await load(player.replace("</article>", '<a href="/reel/TimedOut123/"><time>1d</time></a></article>'), {}, false,
+    reelFeed, { state: "failed", message: "yt-dlp failed: curl: (28) Resolving timed out after 20000 milliseconds" });
+  await page.mouse.move(180, 150);
+  await pill.locator(".go").hover();
+  await arrow.click();
+  await menu.getByText("Instagram did not respond in time.", { exact: false }).waitFor();
+  assert.equal(await menu.getByText("curl:", { exact: false }).count(), 0);
+  await menu.getByRole("button", { name: "Retry" }).click();
+  await page.waitForFunction(() => window.orbitMessages.filter((m) => m.type === "video-lookup").length === 2);
+  assert.ok(await menu.isVisible());
 
   // A current YouTube feed card can have only a thumbnail. The watch link is still usable,
   // even when YouTube has kept a different, hidden player around.

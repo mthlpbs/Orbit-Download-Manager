@@ -56,6 +56,7 @@ function fakeApi({
   pageLinks = ["https://x/1.zip", "https://x/2.zip"],
   // tabs.query's answer for the active tab of the window last used (#607).
   activeTab,
+  allTabs = [],
 }) {
   const raw = [];
   // Objects made inside the sandbox have its prototypes: compare plain copies.
@@ -183,7 +184,8 @@ function fakeApi({
       onUpdated: event("tabUpdated"),
       get: async (id) => tabs[id] || { id, url: "about:blank", status: "complete" },
       remove: async (id) => calls.push(["closeTab", id]),
-      query: async (q) => (q && q.active && activeTab ? [activeTab] : []),
+      query: async (q) => (q?.active ? (activeTab ? [activeTab] : []) : allTabs),
+      sendMessage: async (id, message) => calls.push(["tab-message", id, message]),
       create: async (t) => calls.push(["openTab", t.url]),
     },
     webRequest: {
@@ -223,7 +225,7 @@ function fakeApi({
       onClicked: event("menu"),
     },
     // The browser's language: German here.
-    i18n: { getMessage: (key) => ({ menu: "Mit Orbit Download Manager herunterladen" })[key] ?? "" },
+    i18n: { getMessage: (key) => ({ menu_selected: "Ausgewählte Links herunterladen" })[key] ?? "" },
   };
   if (safari) delete api.downloads;
   if (!firefox && !safari) api.declarativeNetRequest = { getSessionRules: async () => [], updateSessionRules: async (r) => calls.push(["dnr", r]) };
@@ -520,7 +522,7 @@ const ok = (what) => {
   await settle();
   assert.ok(calls.some((c) => c[0] === "openTab" && c[1].endsWith("#not-installed")));
   const items = calls.filter((c) => c[0] === "menu-item").map((c) => c[1].id);
-  assert.deepEqual(items, ["odm-link", "odm-selected", "odm-all"]);
+  assert.deepEqual(items, ["odm-selected", "odm-all"]);
   ok("installed without the app: the help page, the menus");
 }
 
@@ -822,24 +824,53 @@ const ok = (what) => {
   ok("#948 Chromium: a name only the address gave is sent as a guess; the rule keeps attachments");
 }
 
-// Right-click → Download with Orbit Download Manager: handed over as an explicit request, so
-// the host takes any link (an .html page here); a failure opens the help page's section.
+// The retired single-link command cannot send a download, even in a stale menu.
 {
   const { api, calls, listeners } = fakeApi({ firefox: false });
   load(api, false);
-  await listeners.menu({ menuItemId: "odm-link", linkUrl: "https://x/page.html", pageUrl: "https://x/" }, { incognito: false });
-  await settle();
-  const [m] = natives(calls);
-  assert.deepEqual([m.url, m.explicit, m.referrer], ["https://x/page.html", true, "https://x/"]);
+  await listeners.menu({ menuItemId: "odm-link", linkUrl: "https://x/page.html", pageUrl: "https://x/" }, {});
+  assert.deepEqual(natives(calls), []);
   await listeners.menu({ menuItemId: "odm-all", pageUrl: "https://x/" }, { id: 1, incognito: false });
-  await settle();
-  assert.deepEqual(natives(calls)[1].links, ["https://x/1.zip", "https://x/2.zip"]);
+  assert.deepEqual(natives(calls)[0].links, ["https://x/1.zip", "https://x/2.zip"]);
   const failing = fakeApi({ firefox: false, reply: { ok: false, why: "not-running" } });
   load(failing.api, false);
-  await failing.listeners.menu({ menuItemId: "odm-link", linkUrl: "https://x/a.zip", pageUrl: "https://x/" }, {});
-  await settle();
+  await failing.listeners.menu({ menuItemId: "odm-all", pageUrl: "https://x/" }, { id: 1 });
   assert.ok(failing.calls.some((c) => c[0] === "openTab" && c[1].endsWith("#not-running")));
-  ok("context menus: explicit links, a page's links, failures explained");
+  ok("context menu: page links still work and the single-link command is retired");
+}
+
+// Link recovery is scoped to the download's source page and leaves private tabs alone.
+{
+  const source = "https://files.test/file/763";
+  const fresh = "https://files.test/get/archive.zip?fresh=true";
+  let finish;
+  const offered = new Promise((resolve) => { finish = resolve; });
+  const tabs = {
+    4: { id: 4, url: source },
+    5: { id: 5, url: source, incognito: true },
+  };
+  const { api, calls, listeners } = fakeApi({
+    firefox: false,
+    tabs,
+    allTabs: Object.values(tabs),
+    reply: (m) => m.refreshStatus ? { ok: true, refresh: "waiting" } : offered,
+  });
+  load(api, false);
+  const phase = (tab) => new Promise((resolve) => {
+    listeners.message({ type: "refresh-state", tab }, { id: "ours", url: api.runtime.getURL("popup.html") }, resolve);
+  });
+  assert.equal((await phase(4)).phase, "waiting");
+  assert.equal((await phase(5)).phase, undefined);
+  listeners.determining({ id: 76, url: fresh, filename: "archive.zip", referrer: source, page: source }, () => {});
+  await settle();
+  assert.equal((await phase(4)).phase, "sending");
+  finish({ ok: true, refresh: "resuming" });
+  await settle();
+  assert.equal((await phase(4)).phase, "resuming");
+  assert.deepEqual(steps(calls), ["cancel", "erase"]);
+  assert.deepEqual(calls.find((call) => call[0] === "tab-message"),
+    ["tab-message", 4, { type: "link-refresh-resuming", page: source }]);
+  ok("replacement link: waiting, sending, application acknowledgment and browser cleanup");
 }
 
 // A page's links past what the host takes in one message (1 MB, crates/ipc MAX_MESSAGE): sent in
@@ -1018,46 +1049,17 @@ const ok = (what) => {
   assert.equal(natives(calls).filter((m) => m.video)[1].src, undefined, "forgotten on another page");
   ok("streams: the frame's manifest goes with the button");
 }
-// #155: the right-click menu on a player playing from a blob: sends the manifest its frame loaded
-// (it sent the page alone, which yt-dlp answered "Unsupported URL"), with the manifest's cookies;
-// a manifest's own link goes with its cookies too; the button asks for the stream's cookies.
+// The video button asks for the stream's cookies, not the page's.
 {
   const { api, calls, listeners } = fakeApi({ firefox: false });
   load(api, false);
-  listeners.responseStarted({ tabId: 7, frameId: 2, url: "https://cdn.test/s/master.m3u8", responseHeaders: [] });
   listeners.responseStarted({ tabId: 7, frameId: 0, url: "https://other.test/x/main.mpd", responseHeaders: [] });
-  await listeners.menu(
-    { menuItemId: "odm-link", srcUrl: "blob:https://player.test/1", frameId: 2, frameUrl: "https://player.test/embed", pageUrl: "https://blog.test/post" },
-    { id: 7, incognito: false, title: "A post with a film" },
-  );
-  await settle();
-  const m = natives(calls).find((x) => x.video);
-  assert.deepEqual(
-    [m.url, m.src, m.referrer, m.explicit, m.title],
-    ["https://player.test/embed", "https://cdn.test/s/master.m3u8", "https://blog.test/post", true, "A post with a film"],
-    "the frame's stream, not the page alone; the tab's title names its file",
-  );
-  assert.ok(calls.some((c) => c[0] === "cookies" && c[1].url === "https://cdn.test/s/master.m3u8"), "the stream's cookies");
-  await listeners.menu({ menuItemId: "odm-link", linkUrl: "https://cdn.test/s/other.m3u8", pageUrl: "https://blog.test/post" }, { id: 7, incognito: false, title: "A post with a film" });
-  await settle();
-  const linked = natives(calls).filter((x) => x.video)[1];
-  assert.deepEqual([linked.src, linked.title], ["https://cdn.test/s/other.m3u8", "A post with a film"], "a manifest's link: named after its tab");
-  assert.ok(calls.some((c) => c[0] === "cookies" && c[1].url === "https://cdn.test/s/other.m3u8"), "the manifest's cookies");
-  // Firefox names no address for a player fed by a MediaSource: the same stream goes.
-  await listeners.menu({ menuItemId: "odm-link", mediaType: "video", frameId: 2, frameUrl: "https://player.test/embed", pageUrl: "https://blog.test/post" }, { id: 7, incognito: false });
-  await settle();
-  assert.equal(natives(calls).filter((x) => x.video).pop().src, "https://cdn.test/s/master.m3u8", "Firefox: no srcUrl");
-  // Nothing loaded in that tab: the page, as before (a page yt-dlp may know).
-  await listeners.menu({ menuItemId: "odm-link", srcUrl: "blob:https://tube.test/2", frameId: 0, pageUrl: "https://tube.test/watch" }, { id: 9, incognito: false });
-  await settle();
-  const page = natives(calls).filter((x) => x.video).pop();
-  assert.deepEqual([page.url, page.src], ["https://tube.test/watch", undefined]);
   // The button: the stream's cookies, not the page's.
   const sender = { id: "ours", url: "https://blog.test/post", frameId: 0, tab: { id: 7, url: "https://blog.test/post" } };
   calls.length = 0;
   await new Promise((r) => listeners.message({ type: "video", src: "" }, sender, r));
   assert.ok(calls.some((c) => c[0] === "cookies" && c[1].url === "https://other.test/x/main.mpd"), "the button: the stream's cookies");
-  ok("#155: the right-click menu on a stream's player sends its manifest; cookies of the stream");
+  ok("the video button sends the stream's cookies");
 }
 // The extension-wide visibility switch overrides cached per-site/native permissions.
 {
@@ -1969,8 +1971,7 @@ const MPD = (protect) => `<?xml version="1.0"?>
   ok("#171: nothing read where no player plays from a blob:");
 }
 {
-  // The button over a player playing from a blob: and the right-click menu: no stream known, the
-  // frame's possible manifests are read and the one that is goes; a frame of its own first.
+  // A button over a blob player reads possible manifests from the player's own frame first.
   const PL = "https://emb.test/e/playlist?id=9";
   served = {
     [PL]: { body: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=640x360\nplaylist?id=9&v=360\n" },
@@ -1985,20 +1986,13 @@ const MPD = (protect) => `<?xml version="1.0"?>
   listeners.responseStarted({ tabId: 7, frameId: 2, url: PL, type: "xmlhttprequest", statusCode: 200, responseHeaders: H("application/octet-stream") });
   await settle();
   fetched.length = 0;
-  await listeners.menu(
-    { menuItemId: "odm-link", srcUrl: "blob:https://emb.test/1", frameId: 2, frameUrl: "https://emb.test/player", pageUrl: "https://blog.test/post" },
-    { id: 7, incognito: false },
-  );
-  await settle();
-  const m = natives(calls).find((x) => x.video);
-  assert.deepEqual([m.url, m.src], ["https://emb.test/player", PL], "the menu: the frame's sniffed stream");
-  assert.ok(!fetched.some(([u]) => u === "https://blog.test/ads/list"), "the frame's own found: the page's frame isn't read");
-  assert.ok(calls.some((c) => c[0] === "cookies" && c[1].url === PL), "the stream's cookies");
-  // The button in the page's frame (0): none of its own known yet; its frame's read, it goes.
-  const sender = { id: "ours", url: "https://blog.test/post", frameId: 0, tab: { id: 7, url: "https://blog.test/post" } };
+  const sender = { id: "ours", url: "https://emb.test/player", frameId: 2, tab: { id: 7, url: "https://blog.test/post" } };
   await new Promise((r) => listeners.message({ type: "video", src: "" }, sender, r));
-  assert.equal(natives(calls).filter((x) => x.video).pop().src, "https://blog.test/ads/list", "the button: its own frame's");
-  ok("#171: the button and the menu read the frame's possible manifests when no stream is known");
+  const m = natives(calls).find((x) => x.video);
+  assert.deepEqual([m.url, m.src], ["https://emb.test/player", PL], "the button sends the frame's sniffed stream");
+  assert.ok(!fetched.some(([u]) => u === "https://blog.test/ads/list"));
+  assert.ok(calls.some((c) => c[0] === "cookies" && c[1].url === PL));
+  ok("#171: the button reads the player's frame first when no stream is known");
 }
 
 // The video overlay has its own SVGs and makes no page-origin asset requests.
@@ -2879,7 +2873,7 @@ function videoButton({ stored = {} } = {}) {
   assert.deepEqual(middle(shown(476, 135, 369, 208, false), was), was, "taken out of the page");
   assert.equal(middle(shown(0, 0, 0, 0), undefined), undefined, "nowhere known: no point");
   assert.ok(fn("useWindow").includes("at: middle(j.video, j.asked.at)"), "useWindow: the point the click was taken at, for a video gone");
-  assert.ok(/const d = held \? held\.d : describe\(/.test(fn("download")), "download: a held video's own (#503), its point with it");
+  assert.ok(/held \? held\.d : describe\(/.test(fn("download")), "download: a held video's own (#503), its point with it");
   // What a page can never make it do: the menu's rows and keys take only the user's own clicks
   // and keys; rows are text (markup only for the fixed parts); a pick sends the token and the
   // row's number alone; nothing is asked on a timer of its own, nor before a click.
@@ -2919,6 +2913,8 @@ function videoButton({ stored = {} } = {}) {
       const document = { title: "A talk", querySelector: () => null };
       const current = null;
       const menuOpen = false;
+      const menuTarget = null;
+      const onInstagram = false;
       const render = () => {};
       const fillMenu = () => {};
       const within = (p) => p;
@@ -2985,7 +2981,7 @@ function videoButton({ stored = {} } = {}) {
     to(60000 + w.REST_MS);
     assert.equal(asked.length, 1, "one look-up per video");
     assert.ok(/if \(!usable\(l\) \|\| l\.state === "busy"\) l = startLook\(c, true\);/.test(fn("download")), "download: shares the kept look-up");
-    assert.ok(fn("openMenu").includes("if (video) startLook(describeNow(video), true);"), "openMenu: shares it too");
+    assert.ok(fn("openMenu").includes("startLook(menuTarget, true);"), "openMenu: shares the selected player's lookup");
     // An early look-up the app was too busy for (other videos' running): kept for the rests, which
     // don't ask again, but the click asks again.
     const c2 = { v, d: { url: "https://videos.test/watch?v=2", src: "", at: null, drm: false }, key: "https://videos.test/watch?v=2 " };
@@ -3119,7 +3115,7 @@ function videoButton({ stored = {} } = {}) {
   load(api, false);
   await listeners.installed({ reason: "update" });
   const item = calls.find((c) => c[0] === "menu-item")[1];
-  assert.equal(item.title, "Mit Orbit Download Manager herunterladen");
+  assert.equal(item.title, "Ausgewählte Links herunterladen");
   const dir = new URL("../../extension/_locales/", import.meta.url);
   const english = JSON.parse(readText(new URL("en/messages.json", dir)));
   for (const locale of readdirSync(dir)) {
@@ -4583,6 +4579,42 @@ const MP4 = (() => {
   await settle();
   assert.deepEqual(await message({ type: "video-played", duration: 10.167, height: 720 }), {}, "another site: its files gone");
   ok("#1092: a feed's file of the video's length goes as its own (kept while the tab stays on its site), its stream to the look-up; ranged files never listed");
+}
+
+// Instagram's byte offsets may be in the address even when the CDN replies with HTTP 200.
+{
+  const page = "https://www.instagram.com/reels/";
+  const file = "https://scontent.cdninstagram.com/reel.mp4?sig=a%20b%2f==&token=a?b";
+  const other = "https://scontent.cdninstagram.com/next.mp4";
+  const videoOnly = "https://scontent.cdninstagram.com/video-only.mp4";
+  served = {
+    [file]: { bytes: MP4({ seconds: 23.8 }) },
+    [other]: { bytes: MP4({ seconds: 17.1 }) },
+    [videoOnly]: { bytes: MP4({ seconds: 23.8, tracks: ["vide"] }) },
+  };
+  const tabs = { 7: { id: 7, url: page, title: "Instagram" } };
+  const { api, calls, listeners } = fakeApi({ firefox: false, tabs });
+  load(api, false);
+  listeners.tabUpdated(7, { url: page });
+  await settle();
+  for (const url of [file, other, videoOnly]) {
+    const part = url + (url.includes("?") ? "&" : "?") + "bytestart=0&byteend=4095";
+    listeners.responseStarted(res(part, "xmlhttprequest", H("video/mp4"), {
+      statusCode: 200, tabId: 7, initiator: "https://www.instagram.com",
+    }));
+  }
+  await settle();
+  const ask = (m, frameId = 0) => new Promise((r) => listeners.message(
+    m, { id: "ours", url: page, frameId, tab: tabs[7] }, (x) => r(JSON.parse(JSON.stringify(x))),
+  ));
+  assert.deepEqual((await popupAsk(listeners, { type: "media", tab: 7 })).media, []);
+  assert.deepEqual(await ask({ type: "video-played", duration: 0, alone: true }), {});
+  assert.deepEqual(await ask({ type: "video-played", duration: 23.8, height: 720 }, 2), {});
+  const matched = await ask({ type: "video-played", duration: 23.8, height: 720 });
+  assert.equal(matched.played?.url, file, "the selected duration with audio, keeping the original signature");
+  await ask({ type: "video", url: null, src: file, played: file, direct: true });
+  assert.equal(natives(calls).filter((x) => x.video).at(-1).src, file);
+  ok("Instagram's query-ranged media is matched in the feed without offering another video or a partial track");
 }
 
 // #1092: Douyin names its posts (a slide's data-e2e-vid, ?modal_id=), and the button asks what the

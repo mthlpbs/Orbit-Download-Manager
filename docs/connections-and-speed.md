@@ -16,7 +16,8 @@ The **Download status** tab shows:
 - **Resume capability** — **Yes** if the server lets ODM continue the download later, **No** if it doesn't.
 - **Server** — where the server is, and how near. See [Where the server is](#where-the-server-is).
 
-**Show details >>** (open by default) adds the connection view:
+**Show details** opens the connection view, and **Hide details** collapses it. ODM remembers
+your last choice for new download windows, including after a restart. The view contains:
 
 - A bar of the whole file, showing where each connection started and how far it has got (**Start positions and download progress by connections**).
 - A table with one row per connection: its number, how much it has downloaded, and what it is doing right now.

@@ -9,7 +9,7 @@
 
 use std::io::Read;
 use std::net::IpAddr;
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 
 /// The table (`tools/geo/build.py`), xz.
 const TABLE: &[u8] = include_bytes!("../data/ipcountry.bin.xz");
@@ -67,6 +67,7 @@ struct Table {
 }
 
 static LOADED: OnceLock<Option<Table>> = OnceLock::new();
+static PREPARING: Once = Once::new();
 
 fn leb128(data: &[u8], at: &mut usize) -> Option<u64> {
     let mut v = 0u64;
@@ -107,7 +108,9 @@ fn load() -> Option<Table> {
     lzma_rust2::XzReader::new(TABLE, false)
         .read_to_end(&mut data)
         .ok()?;
-    if data.get(..7)? != b"ODMGEO\x01" {
+    // The bundled November table still carries the previous product name. Both version 1
+    // signatures describe the same data layout.
+    if !matches!(data.get(..7)?, b"ODMGEO\x01" | b"MDMGEO\x01") {
         return None;
     }
     let n = *data.get(7)? as usize;
@@ -132,8 +135,10 @@ fn table() -> Option<&'static Table> {
 /// Unpack the table now on a thread of its own, if it isn't yet (it is unpacked once).
 pub fn prepare() {
     if LOADED.get().is_none() {
-        std::thread::spawn(|| {
-            let _ = table();
+        PREPARING.call_once(|| {
+            std::thread::spawn(|| {
+                let _ = table();
+            });
         });
     }
 }

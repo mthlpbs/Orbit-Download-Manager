@@ -29,6 +29,8 @@ use crate::download::Head;
 /// What the download learnt of its server.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Server {
+    /// Hostname from the final response URL, after redirects.
+    pub host: Option<String>,
     /// The address that answered: the server's, or the proxy's when one carried the request.
     pub ip: Option<IpAddr>,
     /// The round trip to it, estimated from its connections' opening (see the module).
@@ -52,19 +54,17 @@ struct Seen {
     /// The quickest connection's opening, and whether the answer came over https.
     quickest: Option<Duration>,
     tls: bool,
-    /// An answer came: `server` and `tls` are its.
-    answered: bool,
+    /// The accepted response's target generation and origin.
+    endpoint: Option<(u64, url::Origin)>,
 }
 
 impl ServerSeen {
     pub fn get(&self) -> Option<Server> {
         let s = self.inner.lock().unwrap();
-        if !s.answered {
-            return None;
-        }
+        s.endpoint.as_ref()?;
         let mut server = s.server.clone();
         server.rtt = s.quickest.map(|d| d / if s.tls { 2 } else { 1 });
-        (server.ip.is_some() || server.rtt.is_some()).then_some(server)
+        Some(server)
     }
 
     pub(crate) fn set_proxied(&self, proxied: bool) {
@@ -81,29 +81,40 @@ impl ServerSeen {
     /// An answer, whichever connection it came through: who sent it, over what, and the CDN its
     /// headers name.
     pub(crate) fn answered(&self, head: &Head) {
-        self.inner.lock().unwrap().answer(head);
+        self.inner.lock().unwrap().answer(head, 0);
     }
 
-    /// A connection's answer (`download::request`): told when none was yet, as with a resumed
-    /// download, whose connections ask first (#954). Once one is, it stands.
-    pub(crate) fn connection_answered(&self, head: &Head) {
+    /// An accepted range can supply a missing peer address or replace an earlier endpoint.
+    /// Keep the representative peer stable across parallel responses from the same origin.
+    pub(crate) fn connection_answered(&self, head: &Head, generation: u64) {
         let mut s = self.inner.lock().unwrap();
-        if !s.answered {
-            s.answer(head);
+        let origin = head.url.origin();
+        if s.endpoint.as_ref().is_none_or(|(current, old)| {
+            generation > *current
+                || (generation == *current
+                    && (*old != origin || (s.server.ip.is_none() && head.from.is_some())))
+        }) {
+            s.answer(head, generation);
         }
     }
 }
 
 impl Seen {
-    fn answer(&mut self, head: &Head) {
-        if let Some(a) = head.from {
-            self.server.ip = Some(a.ip());
-        }
+    fn answer(&mut self, head: &Head, generation: u64) {
+        self.server.host = head.url.host_str().map(str::to_owned);
+        self.server.ip = head.from.map(|a| a.ip().to_canonical()).or_else(|| {
+            if self.server.proxied {
+                return None;
+            }
+            match head.url.host()? {
+                url::Host::Ipv4(ip) => Some(ip.into()),
+                url::Host::Ipv6(ip) => Some(IpAddr::V6(ip).to_canonical()),
+                url::Host::Domain(_) => None,
+            }
+        });
         self.tls = head.url.scheme() == "https";
-        self.answered = true;
-        if let Some(cdn) = cdn_of(&head.headers) {
-            self.server.cdn = Some(cdn);
-        }
+        self.endpoint = Some((generation, head.url.origin()));
+        self.server.cdn = cdn_of(&head.headers);
     }
 }
 
@@ -229,7 +240,7 @@ mod tests {
         // #933: a connection open, no answer yet: nothing told (not a round trip without its
         // address, perhaps twice too long).
         assert_eq!(seen.get(), None);
-        seen.inner.lock().unwrap().answered = true;
+        seen.inner.lock().unwrap().endpoint = Some((0, url::Origin::new_opaque()));
         seen.connected_in(Duration::from_millis(60));
         seen.connected_in(Duration::from_millis(90));
         assert_eq!(seen.get().unwrap().rtt, Some(Duration::from_millis(60)));
@@ -237,8 +248,7 @@ mod tests {
         assert_eq!(seen.get().unwrap().rtt, Some(Duration::from_millis(30)));
     }
 
-    /// #954: a connection's answer is told when none was yet (a resumed download's), and leaves
-    /// one already told as it is.
+    /// Keep the first peer for an origin and ignore late replies from obsolete links.
     #[test]
     fn a_connections_answer_is_told_when_none_was() {
         let head = |ip: [u8; 4], url: &str| Head {
@@ -250,11 +260,32 @@ mod tests {
         };
         let seen = ServerSeen::default();
         seen.connected_in(Duration::from_millis(80));
-        seen.connection_answered(&head([192, 0, 2, 1], "https://a.test/f"));
+        seen.connection_answered(&head([192, 0, 2, 1], "https://a.test/f"), 0);
         let told = seen.get().unwrap();
         assert_eq!(told.ip, Some(IpAddr::from([192, 0, 2, 1])));
         assert_eq!(told.rtt, Some(Duration::from_millis(40)));
-        seen.connection_answered(&head([192, 0, 2, 2], "http://a.test/f"));
+        seen.connection_answered(&head([192, 0, 2, 2], "https://a.test/f"), 0);
         assert_eq!(seen.get(), Some(told));
+        seen.connection_answered(&head([192, 0, 2, 3], "https://b.test/f"), 1);
+        seen.connection_answered(&head([192, 0, 2, 4], "https://a.test/f"), 0);
+        assert_eq!(seen.get().unwrap().ip, Some(IpAddr::from([192, 0, 2, 3])));
+    }
+
+    #[test]
+    fn a_range_can_supply_the_missing_peer_for_geolocation() {
+        let mut head = Head {
+            status: reqwest::StatusCode::OK,
+            headers: Default::default(),
+            url: "https://file.test/download".parse().unwrap(),
+            len: None,
+            from: None,
+        };
+        let seen = ServerSeen::default();
+        seen.answered(&head);
+        assert_eq!(seen.get().unwrap().host.as_deref(), Some("file.test"));
+        assert_eq!(seen.get().unwrap().ip, None);
+        head.from = Some("[::ffff:192.0.2.1]:443".parse().unwrap());
+        seen.connection_answered(&head, 0);
+        assert_eq!(seen.get().unwrap().ip, Some(IpAddr::from([192, 0, 2, 1])));
     }
 }

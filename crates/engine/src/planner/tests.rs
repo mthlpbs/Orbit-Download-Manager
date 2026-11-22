@@ -75,6 +75,28 @@ fn ramp_up_always_halves_the_largest() {
 }
 
 #[test]
+fn the_first_wave_uses_balanced_nonoverlapping_ranges() {
+    let mut p = Planner::new(100 * MB + 1, MB);
+    p.prepare_fresh(4);
+    let ranges: Vec<_> = (0..4)
+        .map(|id| {
+            let assignment = p.assign(id, None).unwrap();
+            (assignment.from, assignment.to)
+        })
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            (0, 25 * MB + 1),
+            (25 * MB + 1, 50 * MB + 1),
+            (50 * MB + 1, 75 * MB + 1),
+            (75 * MB + 1, 100 * MB + 1),
+        ]
+    );
+    check_invariants(&p);
+}
+
+#[test]
 fn finished_worker_takes_over_next_segment_not_yet_receiving() {
     let mut p = Planner::new(10 * MB, MB);
     p.assign(0, None).unwrap(); // [0, 10)

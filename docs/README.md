@@ -38,7 +38,7 @@ These pages explain each part of the program. The tutorials walk through the thi
 ## Settings
 
 - **[Options](options.md)** — every page of the Options window.
-- **[Themes](themes.md)** — the built-in looks (Classic, Native, High contrast, Metro, Adwaita, Breeze, Luna, Aero, Aqua, Emerald), and how to make your own in a text file.
+- **[Themes](themes.md)** — the built-in looks, including WinUI and SwiftUI, and how to make your own in a text file.
 - **[Portable mode](portable.md)** — run ODM from a folder or a USB stick without installing it.
 - **[Keyboard shortcuts](keyboard-shortcuts.md)** — every key the main window answers, and screen readers.
 - **[Command line and automation](command-line.md)** — IDM's command-line switches, the `orbitdownloadmanager-cli` tool, and the automation API other programs can use.

@@ -41,6 +41,7 @@ await page.addInitScript(({messages,media,version})=>{
  permissions:{contains:async()=>state.proxyGranted,request:async()=>{state.proxyGranted=state.proxyAnswer;return state.proxyAnswer;},remove:async()=>{state.proxyGranted=false;return true;}},
  runtime:{getManifest:()=>({permissions:state.firefox?[]:['proxy'],optional_permissions:state.firefox?['proxy']:[],version}),sendMessage:async m=>{state.calls.push(m);
  if(m.type==='state')return {connected:state.connected,paused:state.paused,why:state.why,declined:state.declined,app:version,version};
+ if(m.type==='refresh-state')return {phase:state.refreshPhase};
  if(m.type==='site-settings')return {ok:true,hidden:state.hidden || !((data.downloadButtonSites||{})[m.host] ?? data.showDownloadButton ?? true),hideUndo:!state.managed,excluded:state.excluded,captureUndo:!state.managed};
  if(m.type==='set-site-panels'){if(state.fail)return {ok:false};state.hidden=m.hidden;data.downloadButtonSites={...data.downloadButtonSites,[m.host]:!m.hidden};return {ok:true};}
  if(m.type==='set-site-capture'){if(state.fail)return {ok:false};state.excluded=m.excluded;return {ok:true};}
@@ -63,6 +64,17 @@ assert.equal(await page.locator('.protected .icon-button').last().isDisabled(),t
 await page.locator('#popup').screenshot({path:'target/extension-previews/main-dark.png'});
 assert.equal(await page.locator('#popup').evaluate(x=>x.getBoundingClientRect().height),526);
 assert.equal(await page.evaluate(()=>[...document.fonts].every(f=>f.status==='loaded')),true);
+for (const [phase, message] of [
+  ['waiting', 'Waiting for a new download link'],
+  ['sending', 'Sending the download link to Orbit…'],
+  ['resuming', 'Link sent to Orbit. Resuming download…'],
+]) {
+  await page.evaluate(phase=>{window.__popup.refreshPhase=phase;},phase);
+  await page.waitForFunction(message=>document.getElementById('link-refresh').textContent===message,message);
+  assert.equal(await page.locator('#link-refresh').getAttribute('role'),'status');
+}
+await page.evaluate(()=>{delete window.__popup.refreshPhase;});
+await page.waitForFunction(()=>document.getElementById('link-refresh').textContent==='');
 await page.emulateMedia({colorScheme:'light'});
 await page.locator('#popup').screenshot({path:'target/extension-previews/main-light.png'});
 await page.emulateMedia({colorScheme:'dark'});

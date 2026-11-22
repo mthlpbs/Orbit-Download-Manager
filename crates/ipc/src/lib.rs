@@ -80,6 +80,14 @@ pub struct Command {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]
     pub browser_handoff: bool,
+    /// The native host asks whether its browser hand-off supplied a replacement link.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub report_handoff: bool,
+    /// Is Orbit waiting for a new download link from this exact browser page?
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub refresh_page: Option<String>,
     /// From the browser (#42): the proxy it uses for this address ("http://host:port",
     /// "https://…", "socks5h://…", "socks4://…"), set by a VPN or proxy extension or its
     /// settings; or its proxy auto-config script's text. The app downloads through the same
@@ -269,6 +277,8 @@ impl Command {
             || self.video_lookup.is_some()
             || self.video_poll.is_some()
             || self.video_pick.is_some()
+            || self.report_handoff
+            || self.refresh_page.is_some()
             // An add's expected checksum is read before it is added: a bad one is answered,
             // not dropped while the add goes on.
             || (self.url.is_some() && self.checksum.is_some())

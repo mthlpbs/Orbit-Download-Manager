@@ -62,7 +62,7 @@ Everything ODM doesn't take stays with the browser.
 
 ## Download a link the browser would open
 
-Links to a PDF or a video file, which the browser would open itself, go to ODM too when their type is listed. To leave one to the browser, hold **Alt** while clicking it (Firefox opens it; Chrome and Edge download it themselves). Any other link: right-click it and choose **Download with Orbit Download Manager**, which takes any type.
+Links to a PDF or a video file, which the browser would open itself, go to ODM too when their type is listed. To leave one to the browser, hold **Alt** while clicking it (Firefox opens it; Chrome and Edge download it themselves). You can paste other direct file links into **Add URL** in Orbit.
 
 ## Next steps
 

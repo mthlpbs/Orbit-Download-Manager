@@ -1,0 +1,50 @@
+name = "WinUI"
+icon-set = "metro"
+icons = "mono"
+
+[controls]
+caption = "system"
+focus = "ring"
+field-focus = "line"
+progress = "line"
+scroll = "overlay"
+
+[sizes]
+radius = 4
+"radius.flyout" = 8
+"radius.menu-item" = 4
+"radius.popup" = 8
+"radius.egui" = 8
+
+[seeds.light]
+background = "#f3f3f3"
+surface = "#ffffff"
+header = "#f9f9f9"
+text = "#1b1b1b"
+accent = "#0067c0"
+selection = "#0067c0"
+error = "#a4262c"
+warning = "#835b00"
+success = "#0f732b"
+
+[light]
+"tab.page" = "#fbfbfb"
+"field.readonly" = "#f3f3f3"
+"focus.ring" = "#0067c0"
+
+[seeds.dark]
+background = "#202020"
+surface = "#2b2b2b"
+header = "#282828"
+text = "#f5f5f5"
+accent = "#60cdff"
+selection = "#235571"
+error = "#ff99a4"
+warning = "#ffd072"
+success = "#6ccb5f"
+
+[dark]
+caption = "#202020"
+"tab.page" = "#292929"
+"field.readonly" = "#252525"
+"focus.ring" = "#60cdff"

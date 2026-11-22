@@ -125,6 +125,11 @@ pub const RATIO: usize = 11;
 /// last slot, so a layout saved before it existed still means what it meant.
 pub const UPLOAD: usize = 12;
 
+/// Upload speed, peers and share ratio require a BitTorrent session.
+pub fn column_available(col: usize, has_torrent_stats: bool) -> bool {
+    has_torrent_stats || !matches!(col, UPLOAD | PEERS | RATIO)
+}
+
 /// IDM's default column widths (and ours for Added, room for a 12-hour clock's
 /// `Oct 28 9:05:01 AM 2026`, Source, Peers, Share ratio and Upload speed). Status is wider than
 /// IDM's 65 px (#736): one word and a percentage while a file is checked or a video joined
@@ -180,7 +185,7 @@ fn row_value(row: &Row, col: usize) -> &str {
 /// (nothing on screen would say why rows are missing).
 pub fn matches(st: &ListState, row: &Row) -> bool {
     st.filters.iter().enumerate().all(|(c, f)| match f {
-        _ if !st.visible[c] => true,
+        _ if !st.visible[c] || !column_available(c, row.has_torrent_stats) => true,
         None => true,
         Some(Filter::Values(keep)) => keep.contains(&row_value(row, c)),
         Some(Filter::Text(t)) => row.cells[c].to_lowercase().contains(&t.to_lowercase()),
@@ -381,12 +386,16 @@ impl ListState {
         self.sort = l.sort.filter(|(c, _)| *c < COLS);
     }
 
-    /// Visible columns in display order.
-    fn shown(&self) -> Vec<usize> {
+    /// Visible columns in display order, narrowed to the kinds of downloads in this view.
+    fn shown(&self, rows: &[Row]) -> Vec<usize> {
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let has_torrent_stats = rows.iter().any(|row| row.has_torrent_stats);
         self.order
             .iter()
             .copied()
-            .filter(|c| self.visible[*c])
+            .filter(|&c| self.visible[c] && column_available(c, has_torrent_stats))
             .collect()
     }
 }
@@ -397,6 +406,7 @@ pub struct Row {
     pub icon: IconKey,
     /// In a queue: the Q column shows a queue icon (IDM: stacked files).
     pub queued: bool,
+    pub has_torrent_stats: bool,
     pub cells: [String; COLS],
     /// The Status cell's whole text when the cell shows it short ("Checking 45%" for
     /// "Verifying... (45%)", #736): the cell's tip starts with it, and a screen reader says it.
@@ -608,7 +618,26 @@ pub fn show(
     // A CJK interface's 12 px headers get a little more room in columns the user hasn't resized
     // (#837: Korean "Time left" was ellipsized at its Latin-era default width). Applied before
     // the widths are summed, and only to a width still at its default, so a resize stays.
-    let shown_now = st.shown();
+    let shown_now = st.shown(rows);
+    let header_height = if shown_now.is_empty() {
+        0.0
+    } else {
+        header_h()
+    };
+    if st.drag.is_some_and(|drag| {
+        let col = match drag {
+            HeaderDrag::Resize { col, .. }
+            | HeaderDrag::Press { col, .. }
+            | HeaderDrag::Move { col, .. } => col,
+        };
+        !shown_now.contains(&col)
+    }) {
+        st.drag = None;
+    }
+    if rows.is_empty() {
+        st.row_press = None;
+        st.hscroll = 0.0;
+    }
     widen_cjk_headers(
         &mut st.widths,
         &shown_now,
@@ -619,16 +648,16 @@ pub fn show(
 
     // Scroll bars (notes/ui-spec/scrollbars.md), decided like Win32: each one shows when the
     // content overflows the room the other one leaves.
-    let content_w: f32 = st.shown().iter().map(|c| st.widths[*c]).sum();
+    let content_w: f32 = shown_now.iter().map(|c| st.widths[*c]).sum();
     let (client_w, client_h) = (cr - cl + 1.0, cb - ct + 1.0);
     let rows_h = rows.len() as f32 * row_h();
     let menu_key = keyboard(ui, st, rows, focus, client_h, &mut out);
     let (mut need_v, mut need_h) = (false, false);
     for _ in 0..2 {
-        // An empty list has nothing to scroll to (its empty state is centred in the view).
         need_h =
             !rows.is_empty() && content_w > client_w - if need_v { scrollbar::THICK } else { 0.0 };
-        need_v = rows_h > client_h - header_h() - if need_h { scrollbar::THICK } else { 0.0 };
+        need_v = !rows.is_empty()
+            && rows_h > client_h - header_height - if need_h { scrollbar::THICK } else { 0.0 };
     }
     // Inclusive right edge of the header and rows, and bottom of the rows.
     let rr = cr - if need_v { scrollbar::THICK } else { 0.0 };
@@ -637,10 +666,10 @@ pub fn show(
     st.hscroll = st.hscroll.clamp(0.0, (content_w - row_w).max(0.0)).round();
 
     // Column spans in display order: (slot, x, right) with the separator on the last pixel.
-    let spans = |st: &ListState| {
+    let spans = |st: &ListState, shown: &[usize]| {
         let mut v = Vec::new();
         let mut x = cl - st.hscroll;
-        for c in st.shown() {
+        for &c in shown {
             v.push((c, x, x + st.widths[c] - 1.0));
             x += st.widths[c];
         }
@@ -648,14 +677,18 @@ pub fn show(
     };
 
     // ---- header interaction ----------------------------------------------------------------
-    let header = Rect::from_min_max(pos2(cl, ct), pos2(rr + 1.0, ct + header_h()));
+    let header = Rect::from_min_max(pos2(cl, ct), pos2(rr + 1.0, ct + header_height));
     let hresp = ui.interact(
         screen(header),
         egui::Id::unique("list-header"),
-        winui::pointer_drag(),
+        if shown_now.is_empty() {
+            Sense::hover()
+        } else {
+            winui::pointer_drag()
+        },
     );
     let pointer = ui.ctx().pointer_interact_pos().map(english);
-    let cols = spans(st);
+    let cols = spans(st, &shown_now);
     let near_sep = |x: f32| {
         cols.iter()
             .find(|(_, _, x1)| (x - (x1 + 0.5)).abs() <= GRIP)
@@ -762,10 +795,12 @@ pub fn show(
     }
 
     // ---- header painting -------------------------------------------------------------------
-    let cols = spans(st);
+    let cols = spans(st, &st.shown(rows));
     let p_all = p.clone();
     let p = p.with_clip_rect(screen(header));
-    fill(&p, cl, ct, rr, ct + header_h() - 1.0, HEADER_BG());
+    if !cols.is_empty() {
+        fill(&p, cl, ct, rr, ct + header_height - 1.0, HEADER_BG());
+    }
     for (c, x0, x1) in &cols {
         let hovered = hresp
             .hover_pos()
@@ -855,7 +890,7 @@ pub fn show(
 
     // ---- body ------------------------------------------------------------------------------
     let p = p_all;
-    let body_top = ct + header_h();
+    let body_top = ct + header_height;
     let body = Rect::from_min_max(pos2(cl, body_top), pos2(rr + 1.0, rb + 1.0));
     out.body = Some(body);
     let resp = ui.interact(
@@ -1687,21 +1722,24 @@ fn move_column(st: &mut ListState, cols: &[(usize, f32, f32)], col: usize, x: f3
     let edge = drop_x(cols, x);
     // Insertion index among visible columns: number of columns whose start is left of the edge.
     let mut target = cols.iter().filter(|(_, x0, _)| *x0 < edge).count();
-    let from = cols.iter().position(|c| c.0 == col).unwrap_or(0);
+    let Some(from) = cols.iter().position(|c| c.0 == col) else {
+        return;
+    };
     if target > from {
         target -= 1;
     }
     let mut shown: Vec<usize> = cols.iter().map(|c| c.0).collect();
     let moved = shown.remove(from);
     shown.insert(target.min(shown.len()), moved);
-    // Hidden columns keep their place after the visible ones.
-    let hidden: Vec<usize> = st
+    // Replace the displayed slots, preserving where the other columns will return.
+    for (slot, col) in st
         .order
-        .iter()
-        .copied()
-        .filter(|c| !st.visible[*c])
-        .collect();
-    st.order = shown.into_iter().chain(hidden).collect();
+        .iter_mut()
+        .filter(|slot| cols.iter().any(|(c, ..)| *c == **slot))
+        .zip(shown)
+    {
+        *slot = col;
+    }
 }
 
 #[cfg(test)]
@@ -1731,9 +1769,9 @@ mod tests {
         assert_eq!(cut, format!("{FSI}abc..."));
     }
 
-    fn spans(st: &ListState) -> Vec<(usize, f32, f32)> {
+    fn spans(st: &ListState, rows: &[Row]) -> Vec<(usize, f32, f32)> {
         let mut x = 0.0;
-        st.shown()
+        st.shown(rows)
             .into_iter()
             .map(|c| {
                 let s = (c, x, x + st.widths[c] - 1.0);
@@ -1789,11 +1827,12 @@ mod tests {
     #[test]
     fn moving_a_column_right_and_left() {
         let mut st = ListState::default();
-        let cols = spans(&st);
+        let rows = [row("Torrent", "Downloading", "debian.iso", false)];
+        let cols = spans(&st, &rows);
         // Drop "File Name" (slot 0) at the boundary after "Size" (x = 62 + 150 + 20 + 75 = 307).
         move_column(&mut st, &cols, 0, 308.0);
         assert_eq!(st.order[..5], [SOURCE, 1, 2, 0, 3]);
-        let cols = spans(&st);
+        let cols = spans(&st, &rows);
         // And to the very left.
         move_column(&mut st, &cols, 0, 1.0);
         assert_eq!(st.order[..3], [0, SOURCE, 1]);
@@ -1807,6 +1846,7 @@ mod tests {
             status_group: status,
             icon: IconKey::Silk("page_white"),
             queued,
+            has_torrent_stats: source == "Torrent",
             cells,
             status_whole: None,
             rate_tip: None,
@@ -1853,11 +1893,39 @@ mod tests {
     fn hidden_columns_keep_their_place() {
         let mut st = ListState::default();
         st.visible[1] = false; // hide "Q"
-        let cols = spans(&st);
+        let rows = [row("Web", "Complete", "notes.pdf", false)];
+        let cols = spans(&st, &rows);
         move_column(&mut st, &cols, 7, 0.0); // Description to the front
         assert_eq!(st.order[0], 7);
-        assert!(st.order.contains(&1));
+        for col in [1, UPLOAD, PEERS, RATIO] {
+            assert_eq!(
+                st.order.iter().position(|&c| c == col),
+                DEFAULT_ORDER.iter().position(|&c| c == col)
+            );
+        }
         assert_eq!(st.order.len(), COLS);
+    }
+
+    #[test]
+    fn columns_follow_the_downloads_shown() {
+        let mut st = ListState::default();
+        let rows = [
+            row("Web", "Complete", "notes.pdf", false),
+            row("Torrent", "Downloading", "debian.iso", false),
+        ];
+        assert!(st.shown(&[]).is_empty());
+        assert_eq!(
+            st.shown(&rows[..1]),
+            DEFAULT_ORDER
+                .into_iter()
+                .filter(|c| ![UPLOAD, PEERS, RATIO].contains(c))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(st.shown(&rows), DEFAULT_ORDER);
+
+        st.filters[PEERS] = Some(Filter::Text("42".into()));
+        assert!(matches(&st, &rows[0]));
+        assert!(!matches(&st, &rows[1]));
     }
 
     #[test]
@@ -2050,6 +2118,7 @@ mod tests {
                 status_group: "Complete",
                 icon: IconKey::Silk("page_white"),
                 queued: false,
+                has_torrent_stats: false,
                 cells: std::array::from_fn(|c| match c {
                     0 => format!("file-{i}.zip"),
                     2 => "1.00 MB".to_owned(),

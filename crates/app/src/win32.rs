@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 #[path = "win32/file_menu.rs"]
 mod file_menu;
-pub use file_menu::show_file_menu;
+pub use file_menu::{PreparedFileMenu, show_file_menu};
 
 /// 32-bit Windows: `SetWindowLongPtrW` is `SetWindowLongW` there, whose value is 32 bits (all a
 /// pointer is on it); taking a pointer-sized value as the 64-bit one does, the calls below are the
@@ -2591,12 +2591,15 @@ pub enum Popup {
     /// any window; Windows 11's rounded corners, border and shadow, as it had with its caption
     /// style.
     Floating,
+    /// No activation or DWM surround. A window region clips the pill to its silhouette.
+    Capsule,
 }
 
 /// The subclass of every borderless window of ours ([`popup_proc`]): its id, and its data's
 /// flag for a window never activated (a menu).
 const POPUP_SUBCLASS: usize = 0x3e1;
 const POPUP_NO_ACTIVATE: usize = 1;
+const POPUP_CAPSULE: usize = 2;
 
 /// A borderless window's style: a plain popup, as Win32's own menus are, without the caption,
 /// frame and caption buttons winit gives every borderless window (it keeps WS_CAPTION and hides
@@ -2801,7 +2804,7 @@ unsafe extern "system" fn popup_proc(
     _id: usize,
     data: usize,
 ) -> LRESULT {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_STYLECHANGING};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_SIZE, WM_STYLECHANGING};
     const WM_MOUSEACTIVATE: u32 = 0x0021;
     const MA_NOACTIVATE: LRESULT = 3;
     let no_activate = data & POPUP_NO_ACTIVATE != 0;
@@ -2824,7 +2827,33 @@ unsafe extern "system" fn popup_proc(
         // wParam is FALSE) stays as the client's.
         return 0;
     }
+    if msg == WM_SIZE && data & POPUP_CAPSULE != 0 {
+        clip_capsule(hwnd);
+    }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+fn clip_capsule(hwnd: HWND) {
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let mut rect = RECT::default();
+    // SAFETY: the HWND is our popup on its UI thread. On success Windows owns the region.
+    unsafe {
+        if GetClientRect(hwnd, &mut rect) == 0 || rect.bottom < 2 {
+            return;
+        }
+        let region = CreateRoundRectRgn(
+            0,
+            0,
+            rect.right + 1,
+            rect.bottom + 1,
+            rect.bottom,
+            rect.bottom,
+        );
+        if !region.is_null() && SetWindowRgn(hwnd, region, 1) == 0 {
+            DeleteObject(region);
+        }
+    }
 }
 
 /// Make our borderless window titled `title` a plain popup window whose client is all of it
@@ -2836,14 +2865,15 @@ unsafe extern "system" fn popup_proc(
 /// is created hidden and should be shown then.
 pub fn popup_window(title: &str, kind: Popup) -> bool {
     use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+        DwmSetWindowAttribute,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, SWP_NOSIZE, SetPropW};
     let Some(hwnd) = find_own_window(title) else {
         return false;
     };
-    let no_activate = matches!(kind, Popup::Menu { .. });
+    let no_activate = !matches!(kind, Popup::Floating);
     // SAFETY: our own window, on its thread; the subclass proc lives as long as the program;
     // the DWM attributes are read from locals during the calls.
     unsafe {
@@ -2853,7 +2883,7 @@ pub fn popup_window(title: &str, kind: Popup) -> bool {
             return false;
         }
         SetPropW(hwnd, done.as_ptr(), 1usize as _);
-        if let Popup::Menu { .. } = kind {
+        if no_activate {
             let off: i32 = 1;
             DwmSetWindowAttribute(
                 hwnd,
@@ -2863,7 +2893,10 @@ pub fn popup_window(title: &str, kind: Popup) -> bool {
             );
         }
         // The subclass first: it keeps the styles below when winit sets its own again.
-        let data = if no_activate { POPUP_NO_ACTIVATE } else { 0 };
+        let mut data = if no_activate { POPUP_NO_ACTIVATE } else { 0 };
+        if kind == Popup::Capsule {
+            data |= POPUP_CAPSULE;
+        }
         SetWindowSubclass(hwnd, Some(popup_proc), POPUP_SUBCLASS, data);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, popup_ex_style(ex, no_activate) as isize);
@@ -2883,6 +2916,7 @@ pub fn popup_window(title: &str, kind: Popup) -> bool {
         let corner = match kind {
             Popup::Menu { .. } => DWMWCP_ROUNDSMALL,
             Popup::Floating => DWMWCP_ROUND,
+            Popup::Capsule => DWMWCP_DONOTROUND,
         };
         DwmSetWindowAttribute(
             hwnd,
@@ -2890,13 +2924,21 @@ pub fn popup_window(title: &str, kind: Popup) -> bool {
             &corner as *const _ as *const c_void,
             size_of::<i32>() as u32,
         );
-        if let Popup::Menu { border } = kind {
+        let border = match kind {
+            Popup::Menu { border } => Some(border),
+            Popup::Floating => None,
+            Popup::Capsule => Some(DWMWA_COLOR_NONE),
+        };
+        if let Some(border) = border {
             DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_BORDER_COLOR as u32,
                 &border as *const u32 as *const c_void,
                 size_of::<u32>() as u32,
             );
+        }
+        if kind == Popup::Capsule {
+            clip_capsule(hwnd);
         }
     }
     true
@@ -4176,6 +4218,19 @@ impl Drop for LookKeys {
     }
 }
 
+/// Whether Windows enables client-area motion for apps.
+pub fn client_area_animation() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+
+    let mut enabled = 1i32;
+    let ok = unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0)
+    };
+    ok == 0 || enabled != 0
+}
+
 /// Windows' high-contrast colours while high contrast is on (Settings → Accessibility →
 /// Contrast themes): background, text, selection, selection's text, links, greyed text. None
 /// while it is off.
@@ -4827,6 +4882,10 @@ mod taskbar_tests {
         });
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
+        let settings = crate::settings::Settings {
+            show_complete: false,
+            ..Default::default()
+        };
         let mut progress = Vec::new();
         for (n, name) in ["same.bin", "same.bin", "שלום (1).txt"]
             .into_iter()
@@ -4842,7 +4901,7 @@ mod taskbar_tests {
             item.size = Some(100);
             item.downloaded = 25;
             item.status = Status::Downloading;
-            progress.push((Progress::new(id, false), item));
+            progress.push((Progress::new(id, &settings), item));
         }
         for opening in 0..3 {
             for pass in 0..2 {
@@ -4884,7 +4943,7 @@ mod taskbar_tests {
             if opening == 1 {
                 // Completion can replace the controller too; exercise both lifecycle paths.
                 for (window, item) in &mut progress {
-                    *window = Progress::new(item.id, false);
+                    *window = Progress::new(item.id, &settings);
                 }
             }
             for (_, hwnd) in windows.borrow_mut().drain() {
@@ -6000,6 +6059,45 @@ pub fn file_icon(what: &crate::fileicons::What, px: u32) -> Option<crate::fileic
     file_icon_once(what, px).or_else(|| file_icon_once(what, px))
 }
 
+/// The actual file's thumbnail or icon. Called on a background thread.
+pub fn file_preview(path: &std::path::Path, px: u32) -> Option<egui::ColorImage> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::UI::Shell::{
+        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT,
+    };
+    use windows::core::PCWSTR;
+    use windows_sys::Win32::Graphics::Gdi::{BITMAP, GetObjectW};
+
+    let _apartment = ShellApartment::enter();
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let side = px.clamp(1, 256) as i32;
+    // SAFETY: the path is terminated, the Shell returns an owned bitmap, and GetObjectW
+    // writes only into the BITMAP of the size we pass. The bitmap is released below.
+    unsafe {
+        let factory: IShellItemImageFactory =
+            SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
+        let bitmap = factory
+            .GetImage(SIZE { cx: side, cy: side }, SIIGBF_RESIZETOFIT)
+            .ok()?
+            .0;
+        let mut info: BITMAP = zeroed();
+        let got = GetObjectW(bitmap, size_of::<BITMAP>() as i32, (&raw mut info).cast());
+        let (width, height) = (info.bmWidth, info.bmHeight);
+        let valid = got != 0 && (1..=1024).contains(&width) && (1..=1024).contains(&height);
+        let pixels = valid.then(|| dib_rgba(bitmap, width, height)).flatten();
+        DeleteObject(bitmap);
+        let mut pixels = pixels?;
+        let size = [width as usize, height as usize];
+        if pixels.as_chunks::<4>().0.iter().all(|c| c[3] == 0) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+        }
+        Some(egui::ColorImage::from_rgba_premultiplied(size, &pixels))
+    }
+}
+
 fn file_icon_once(what: &crate::fileicons::What, px: u32) -> Option<crate::fileicons::Native> {
     use crate::fileicons::What;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
@@ -6185,12 +6283,12 @@ unsafe fn hicon_rgba(
                 && side > 0
                 && side == bm.bmHeight.abs()
                 && side <= 1024
-                && let Some(mut px) = dib_rgba(ii.hbmColor, side)
+                && let Some(mut px) = dib_rgba(ii.hbmColor, side, side)
             {
                 if !px.as_chunks::<4>().0.iter().any(|c| c[3] != 0) {
                     // The mask: white (set) where the icon is transparent.
                     let mask = (!ii.hbmMask.is_null())
-                        .then(|| dib_rgba(ii.hbmMask, side))
+                        .then(|| dib_rgba(ii.hbmMask, side, side))
                         .flatten();
                     for (i, c) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                         c[3] = match &mask {
@@ -6211,35 +6309,36 @@ unsafe fn hicon_rgba(
     }
 }
 
-/// The first `side` × `side` pixels of `bitmap`, top-down, as RGBA (32 bits per pixel).
+/// The pixels of `bitmap`, top-down, as RGBA (32 bits per pixel).
 unsafe fn dib_rgba(
     bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP,
-    side: i32,
+    width: i32,
+    height: i32,
 ) -> Option<Vec<u8>> {
     unsafe {
         let mut bmi: BITMAPINFO = zeroed();
         bmi.bmiHeader = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: side,
-            biHeight: -side, // top-down
+            biWidth: width,
+            biHeight: -height, // top-down
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
             ..zeroed()
         };
-        let mut px = vec![0u8; (side * side * 4) as usize];
+        let mut px = vec![0u8; (width * height * 4) as usize];
         let dc = GetDC(std::ptr::null_mut());
         let lines = GetDIBits(
             dc,
             bitmap,
             0,
-            side as u32,
+            height as u32,
             px.as_mut_ptr() as *mut c_void,
             &mut bmi,
             DIB_RGB_COLORS,
         );
         ReleaseDC(std::ptr::null_mut(), dc);
-        (lines == side).then(|| {
+        (lines == height).then(|| {
             for c in px.as_chunks_mut::<4>().0 {
                 c.swap(0, 2); // BGRA → RGBA
             }

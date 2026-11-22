@@ -16,6 +16,8 @@ use crate::winui;
 /// What a download learnt of its server, kept with it (Properties shows it after it ends).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     #[serde(default)]
     pub ip: Option<IpAddr>,
     #[serde(default)]
@@ -29,6 +31,7 @@ pub struct Seen {
 impl From<&odm_engine::Server> for Seen {
     fn from(s: &odm_engine::Server) -> Self {
         Seen {
+            host: s.host.clone(),
             ip: s.ip,
             rtt_ms: s.rtt.map(|d| d.as_millis().min(u32::MAX as u128) as u32),
             proxied: s.proxied,
@@ -45,8 +48,7 @@ pub enum Reach {
     Far,
 }
 
-/// Under 60 ms near (the same country or next door), under 150 ms medium (the same continent),
-/// else far.
+/// Labels for the measured latency.
 pub fn reach(ms: u32) -> Reach {
     match ms {
         0..60 => Reach::Near,
@@ -89,13 +91,6 @@ fn flags(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 }
 
 /// This computer's own addresses (loopback): its icon is a computer, not the local network's.
-fn is_this_computer(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(a) => a.is_loopback(),
-        IpAddr::V6(a) => a.is_loopback() || a.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
-    }
-}
-
 fn is_local(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local(),
@@ -115,15 +110,13 @@ enum Mark {
 
 /// The place's words and its mark (a flag or an icon), or None while the table loads.
 fn place(seen: &Seen) -> Option<(String, Option<Mark>)> {
-    let Some(ip) = seen.ip else {
-        // i18n: where a download's server is: not known (no address seen)
-        return Some((crate::i18n::t("unknown").to_owned(), None));
-    };
-    if !odm_geo::ready() {
+    let ip = seen.ip.map(|ip| ip.to_canonical());
+    let local = ip.is_some_and(is_local);
+    if ip.is_some() && !local && !odm_geo::ready() {
         odm_geo::prepare();
         return None;
     }
-    let country = odm_geo::country(ip);
+    let country = ip.filter(|_| !local).and_then(odm_geo::country);
     let (name, icon) = match &country {
         Some(c) => (
             crate::countries::name(c.code())
@@ -132,16 +125,22 @@ fn place(seen: &Seen) -> Option<(String, Option<Mark>)> {
             None,
         ),
         // i18n: where a download's server is: on this very computer (no country)
-        None if is_this_computer(ip) => {
+        None if ip.is_some_and(|ip| ip.is_loopback()) => {
             (crate::i18n::t("this computer").to_owned(), Some("computer"))
         }
         // i18n: where a download's server is: another computer on the local network (no country)
-        None if is_local(ip) => (
+        None if local => (
             crate::i18n::t("the local network").to_owned(),
             Some("network-workgroup"),
         ),
-        // i18n: where a download's server is: an address the location table doesn't place
-        None => (crate::i18n::t("unknown").to_owned(), None),
+        // A known endpoint is still useful when its IP has no country in the offline table.
+        None => (
+            seen.cdn.as_deref().or(seen.host.as_deref()).map_or_else(
+                || crate::i18n::t("Location unavailable").to_owned(),
+                crate::i18n::ltr,
+            ),
+            None,
+        ),
     };
     let words = if seen.proxied {
         match &country {
@@ -163,6 +162,9 @@ fn place(seen: &Seen) -> Option<(String, Option<Mark>)> {
 /// What the line's tooltip says.
 fn tooltip(seen: &Seen) -> String {
     let mut lines = Vec::new();
+    if let Some(host) = &seen.host {
+        lines.push(crate::i18n::ltr(host));
+    }
     if let Some(ip) = seen.ip {
         lines.push(crate::i18n::fmt(
             // i18n: the tooltip of where a download's server is: its IP address
@@ -178,6 +180,9 @@ fn tooltip(seen: &Seen) -> String {
             ),
             &[("cdn", cdn)],
         ));
+    }
+    if seen.ip.is_none() && !seen.proxied {
+        lines.push(crate::i18n::t("Location unavailable").to_owned());
     }
     if seen.proxied {
         lines.push(
@@ -285,13 +290,13 @@ pub fn line(ui: &Ui, x: f32, baseline: f32, right: f32, seen: Option<&Seen>, id:
         baseline,
         &words,
         winui::TEXT(),
-        (right - time_w).max(at + 30.0),
+        (right - time_w).max((at + 30.0).min(right)),
     );
     let mut all = shown.map_or(rc, |s| s.union(rc));
     if let Some((t, colour)) = time {
         let after = at + rc.width() + 6.0;
         let dot = winui::separator_dot(&p, after, baseline, winui::MUTED());
-        let rc = winui::text(&p, after + dot.width() + 5.0, baseline, &t, colour);
+        let (rc, _) = winui::text_fit(&p, after + dot.width() + 5.0, baseline, &t, colour, right);
         all = all.union(dot).union(rc);
     }
     let full = if cut {
@@ -320,6 +325,7 @@ mod tests {
     #[test]
     fn what_was_seen_is_kept_in_milliseconds() {
         let s = odm_engine::Server {
+            host: Some("example.com".into()),
             ip: Some("8.8.8.8".parse().unwrap()),
             rtt: Some(std::time::Duration::from_micros(23_400)),
             proxied: false,

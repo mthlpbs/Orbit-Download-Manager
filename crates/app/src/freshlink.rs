@@ -42,6 +42,7 @@ pub fn site(url: &Url) -> Option<String> {
 /// download announced, the page it was started from.
 pub struct Offer<'a> {
     pub url: &'a Url,
+    pub final_url: Option<&'a Url>,
     pub name: &'a str,
     pub size: Option<u64>,
     pub page: Option<&'a str>,
@@ -49,11 +50,265 @@ pub struct Offer<'a> {
     pub private: bool,
 }
 
-/// The sites whose addresses expire and whose failures wait for a fresh one on their own
-/// (Rapidgator: `rapidgator.net`, `rg.to`; as the engine's `sites::expiring`). Another site's
-/// download waits only when the user chose Refresh download address.
+/// Sites whose direct addresses are known to expire even if the source page is missing.
+/// Rapidgator uses `rapidgator.net` and `rg.to`, as in the engine's `sites::expiring`.
+/// Other sites can use the source page saved with the download.
 pub fn expiring_site(url: &Url) -> bool {
     matches!(site(url).as_deref(), Some("rapidgator.net" | "rg.to"))
+}
+
+pub fn web_address(value: &str) -> bool {
+    Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
+pub fn same_page(a: &str, b: &str) -> bool {
+    let without_fragment = |text| {
+        let mut url = Url::parse(text).ok()?;
+        url.set_fragment(None);
+        Some(url)
+    };
+    without_fragment(a).is_some_and(|url| Some(url) == without_fragment(b))
+}
+
+pub enum WrongLink {
+    Continue,
+    Cancel,
+    Retry,
+}
+
+pub fn wrong_link(
+    ctx: &egui::Context,
+    expected: &str,
+    received: &str,
+) -> crate::dialogs::Outcome<WrongLink> {
+    use crate::dialogs::Outcome;
+    use crate::winui::{self, ButtonKind, r};
+
+    crate::dialogs::question(
+        ctx,
+        "wrong-refresh-link",
+        "Different download link",
+        [510.0, 150.0],
+        false,
+        winui::BG(),
+        |ui, o| {
+            let painter = ui.painter().clone();
+            winui::paragraph(
+                &painter,
+                o.x + 14.0,
+                o.y + 22.0,
+                crate::i18n::t("This link is for a different file. Choose what to do next."),
+                winui::TEXT(),
+                o.x + 496.0,
+                15.0,
+            );
+            for (label, name, y) in [
+                (crate::i18n::t("Waiting for"), expected, 55.0),
+                (crate::i18n::t("Received"), received, 80.0),
+            ] {
+                winui::text_in_window(ui, &painter, o.x + 14.0, o.y + y, label, winui::TEXT());
+                winui::readonly_field(
+                    ui,
+                    r(o, 112.0, y - 14.0, 384.0, 21.0),
+                    name,
+                    winui::BG(),
+                    true,
+                    ("refresh-name", y as u32),
+                );
+            }
+            let labels = [
+                ("Continue with new download", 152.0),
+                ("Cancel", 72.0),
+                ("Try again", 86.0),
+            ];
+            let buttons = winui::buttons_to_right(&painter, 496.0, 8.0, &labels, 195.0);
+            if winui::button(
+                ui,
+                r(o, buttons[0].0, 113.0, buttons[0].1, 23.0),
+                "Continue with new download",
+                ButtonKind::Normal,
+                false,
+                None,
+            )
+            .clicked()
+            {
+                Outcome::Done(WrongLink::Continue)
+            } else if winui::button(
+                ui,
+                r(o, buttons[2].0, 113.0, buttons[2].1, 23.0),
+                "Try again",
+                ButtonKind::Default,
+                false,
+                None,
+            )
+            .clicked()
+                || winui::enter_pressed(ui)
+            {
+                Outcome::Done(WrongLink::Retry)
+            } else if winui::button(
+                ui,
+                r(o, buttons[1].0, 113.0, buttons[1].1, 23.0),
+                "Cancel",
+                ButtonKind::Normal,
+                false,
+                None,
+            )
+            .clicked()
+                || winui::escape_pressed(ui)
+            {
+                Outcome::Done(WrongLink::Cancel)
+            } else {
+                Outcome::Open
+            }
+        },
+    )
+}
+
+/// The browser keeps the focus while Orbit waits for a replacement address.
+pub fn capsule(ctx: &egui::Context, name: &str, received: bool) -> bool {
+    use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, ViewportId, pos2};
+
+    let title = "Orbit link refresh";
+    let heading = if received {
+        crate::i18n::t("Replacement link received")
+    } else {
+        crate::i18n::t("Waiting for a download link")
+    };
+    let font = FontId::proportional(13.0);
+    let small = FontId::proportional(11.0);
+    let width = 376.0;
+    let height = 58.0;
+    let mut builder = crate::chrome::popup_viewport(title)
+        .with_active(false)
+        .with_transparent(!cfg!(windows))
+        .with_inner_size(Vec2::new(width, height));
+    if let Some(main) = ctx.input(|i| i.viewport().outer_rect) {
+        let position = if crate::offscreen() {
+            Some(main.min)
+        } else {
+            crate::scale::work_area(ctx, main.center())
+                .map(|screen| pos2(screen.center().x - width / 2.0, screen.min.y + 14.0))
+        };
+        if let Some(position) = position {
+            builder = builder.with_position(position);
+        }
+    }
+    let vid = ViewportId::from_hash_of("refresh-link-capsule");
+    let mut styled = false;
+    let mut cancelled = false;
+    ctx.show_viewport_immediate(vid, builder, |ui, _| {
+        styled = crate::chrome::style_popup(title, crate::chrome::PopupLook::Capsule);
+        let surface = ui.max_rect();
+        let p = ui.painter().clone();
+        let origin = surface.min;
+        let fill = Color32::from_rgb(31, 32, 45);
+        let accent = if received {
+            Color32::from_rgb(146, 231, 195)
+        } else {
+            Color32::from_rgb(196, 177, 255)
+        };
+        p.rect_filled(
+            surface,
+            if cfg!(windows) { 0.0 } else { height / 2.0 },
+            fill,
+        );
+        p.rect_stroke(
+            surface.shrink(1.0),
+            height / 2.0,
+            Stroke::new(1.0, Color32::from_rgb(77, 71, 100)),
+            egui::StrokeKind::Inside,
+        );
+        let center = origin + Vec2::new(29.0, 29.0);
+        p.circle_filled(center, 16.0, Color32::from_rgb(56, 49, 76));
+        let stroke = Stroke::new(1.6, accent);
+        if received {
+            p.line(
+                vec![
+                    center + Vec2::new(-5.0, 0.0),
+                    center + Vec2::new(-1.3, 4.0),
+                    center + Vec2::new(6.0, -4.0),
+                ],
+                stroke,
+            );
+        } else {
+            p.line_segment(
+                [center + Vec2::new(0.0, -6.0), center + Vec2::new(0.0, 2.0)],
+                stroke,
+            );
+            p.line(
+                vec![
+                    center + Vec2::new(-4.0, -2.0),
+                    center + Vec2::new(0.0, 2.0),
+                    center + Vec2::new(4.0, -2.0),
+                ],
+                stroke,
+            );
+            p.line(
+                vec![
+                    center + Vec2::new(-6.0, 3.0),
+                    center + Vec2::new(-6.0, 6.0),
+                    center + Vec2::new(6.0, 6.0),
+                    center + Vec2::new(6.0, 3.0),
+                ],
+                stroke,
+            );
+        }
+        let room = width - if received { 72.0 } else { 139.0 };
+        let shown = crate::winui::ellipsize(&p, &font, heading, room);
+        let label = p.text(
+            origin + Vec2::new(53.0, 14.0),
+            Align2::LEFT_TOP,
+            shown,
+            font.clone(),
+            Color32::from_rgb(248, 244, 255),
+        );
+        let status = ui.interact(label, ui.scope_id().with("refresh-status"), Sense::hover());
+        crate::winui::expose(&status, egui::Role::Label, heading, true, None);
+        let shown = crate::winui::ellipsize_middle(&p, &small, name, room);
+        let label = p.text(
+            origin + Vec2::new(53.0, 33.0),
+            Align2::LEFT_TOP,
+            shown,
+            small.clone(),
+            Color32::from_rgb(185, 180, 203),
+        );
+        let target = ui.interact(
+            label,
+            ui.scope_id().with("refresh-file-name"),
+            Sense::hover(),
+        );
+        crate::winui::expose(&target, egui::Role::Label, name, true, None);
+        if !received {
+            let rect = Rect::from_min_size(
+                origin + Vec2::new(width - 74.0, 15.0),
+                Vec2::new(62.0, 28.0),
+            );
+            let button = ui
+                .interact(rect, ui.scope_id().with("cancel-refresh"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let text = crate::i18n::t("Cancel");
+            crate::winui::expose(&button, egui::Role::Button, text, true, None);
+            let fill = if button.hovered() || button.has_focus() {
+                Color32::from_rgb(76, 66, 103)
+            } else {
+                Color32::from_rgb(56, 50, 75)
+            };
+            p.rect_filled(rect, 14.0, fill);
+            let shown = crate::winui::ellipsize(&p, &small, text, rect.width() - 10.0);
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                shown,
+                small.clone(),
+                Color32::from_rgb(240, 233, 255),
+            );
+            cancelled = button.clicked() || ui.input(|i| i.viewport().close_requested());
+        }
+    });
+    if styled {
+        crate::chrome::show_popup(ctx, vid);
+    }
+    cancelled
 }
 
 /// How well `item` matches the offer: None when it can't be the same file (another name, another
@@ -69,7 +324,10 @@ fn matches(item: &Item, offer: &Offer) -> Option<u8> {
         && item.remote.is_none()
         && !item.is_private_window()
         && !offer.private
-        && item.url != *offer.url;
+        && (item.url != *offer.url
+            || offer.final_url.is_some_and(|url| {
+                url != &item.url && Some(url.as_str()) != item.context.final_url.as_deref()
+            }));
     if !waiting {
         return None;
     }
@@ -136,6 +394,7 @@ mod tests {
     fn offer<'a>(u: &'a Url, name: &'a str, size: Option<u64>) -> Offer<'a> {
         Offer {
             url: u,
+            final_url: None,
             name,
             size,
             page: Some(PAGE),
@@ -207,6 +466,7 @@ mod tests {
         let other = url("https://files.example.com/Lab.Archive.part1.rar");
         let o = Offer {
             url: &other,
+            final_url: None,
             name: "Lab.Archive.part1.rar",
             size: Some(SIZE),
             page: Some("https://example.com/"),

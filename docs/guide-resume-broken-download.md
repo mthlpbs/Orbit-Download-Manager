@@ -24,12 +24,13 @@ ODM saves each download's progress as it goes, so a Windows crash, a power cut o
 
 Many sites hand out links that only work for a while, or only while you are signed in. Resuming then fails, because the old address no longer answers.
 
-1. Right-click the download and choose **Refresh download address**.
-2. ODM opens the web page the link came from (when it knows it), and the download's **File Properties**. For a download the browser handed over, that's the page you started it from; for an older one, the address the browser sent with it (often only the site's home page).
-3. On the web page, start the download again. When the browser hands it to ODM, ODM sees it's the same file (from the same site, with the same name, and the same size when both are known) and gives its address to the waiting download, which continues from where it stopped. There's nothing more to do.
-4. Or copy the new download link (right-click → **Copy link**), paste it into **Address** in **File Properties**, click **OK**, then click **Resume**.
+1. When Orbit asks for a new download link, choose **Yes**. You can bring up the prompt from the download's **Refresh download address** command. Choosing **No** returns to Orbit.
+2. Orbit opens the source page in your default browser. The waiting capsule shows which file you need to download again.
+3. When your browser extension hands over the new link, Orbit verifies the file and resumes it from the saved data. The extension shows the handoff and Orbit reopens the download progress window.
 
-A Rapidgator download that stopped because its link expired or was refused waits for a new address the same way, without **Refresh download address**: starting the download again in the browser is enough. For other sites, choose **Refresh download address** first. Only a download the browser hands over by itself gives its address to a waiting one: not **Download with ODM** from the right-click menu, the command line or a script, and never a private window's download, or a private window's waiting one. For Rapidgator, ODM asks the file's page you started the download from for a fresh link by itself, with your browser's sign-in, and goes on without stopping.
+If Orbit catches a different file while it waits, the capsule closes and Orbit holds the new download. **Continue with new download** opens Download File Info and waits for you to start it. **Cancel** returns to the manager. **Try again** reopens the source page and waits for the original file.
+
+You can also copy the new link into **Address** in **File Properties**, click **OK**, and choose **Resume**. **Copy** and **Open page** next to the source page let you copy or revisit that page.
 
 The new address has to point at the same file. If it doesn't, ODM stops with **the file changed on the server**.
 

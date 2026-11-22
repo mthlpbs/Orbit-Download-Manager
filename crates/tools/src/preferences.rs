@@ -183,7 +183,7 @@ impl Preferences {
         }
         let mut profile = if use_file {
             let path = crate::config::path().ok_or_else(|| {
-                io::Error::other("Select a yt-dlp configuration file in Preferences > yt-dlp")
+                io::Error::other("Select a yt-dlp configuration file in Preferences > YT-DLP")
             })?;
             crate::config::load(&path)?
         } else {

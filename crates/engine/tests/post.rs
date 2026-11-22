@@ -174,6 +174,43 @@ fn file(seen: &Seen, all: &[u8], ranges: bool) -> Answer {
     }
 }
 
+#[tokio::test]
+async fn server_capped_ranges_continue_without_retries() {
+    const CAP: usize = 48 * 1024;
+    let want = data(768 * 1024 + 17);
+    let all = want.clone();
+    let s = Server::start(move |request| {
+        let mut limited = request.clone();
+        let (start, end) = request
+            .range
+            .as_deref()
+            .and_then(|r| r.strip_prefix("bytes=")?.split_once('-'))
+            .map_or((0, CAP - 1), |(a, b)| {
+                let start: usize = a.parse().unwrap();
+                (start, b.parse::<usize>().unwrap().min(start + CAP - 1))
+            });
+        limited.range = Some(format!("bytes={start}-{end}"));
+        file(&limited, &all, true)
+    })
+    .await;
+
+    let opts = Options {
+        max_connections: 1,
+        max_retries: 0,
+        ..Options::default()
+    };
+    fetch(&s, "/capped.bin", opts, &want).await;
+    let requests = s.seen();
+    assert_eq!(requests.len(), want.len().div_ceil(CAP));
+    assert!(requests[0].range.is_none());
+    for (i, request) in requests.iter().enumerate().skip(1) {
+        assert_eq!(
+            request.range.as_deref(),
+            Some(format!("bytes={}-{}", i * CAP, want.len() - 1).as_str())
+        );
+    }
+}
+
 const FORM: &[u8] = b"report=2026&format=zip";
 
 fn form_headers() -> HeaderMap {

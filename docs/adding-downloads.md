@@ -73,8 +73,7 @@ it as **Download anyway** does.
 (`.pptx`) files, and Drawings as `.png`. These files are made when they are asked for, so their
 size is unknown until they arrive and they can't be resumed: a cut-off download starts again.
 
-**Files that aren't shared with everyone.** Right-click the link in the browser and choose
-**Download with Orbit Download Manager**, or use Drive's own **Download** button: the extension
+**Files that aren't shared with everyone.** Use Drive's **Download** button in the browser. The extension
 passes your browser's Google sign-in with the download. ODM never asks for or keeps your
 password. Without a sign-in, ODM says the file **needs you to sign in**.
 
@@ -111,7 +110,7 @@ Then choose:
 - **Download Later** — add it to a queue without starting. See below.
 - **Cancel** (or **Esc**) — add nothing.
 
-By default ODM starts downloading while this window is open, so no time is lost while you decide. **Cancel** drops what it fetched. You can turn this off in **Options → Downloads → Start downloading immediately while displaying "Download File Info" dialog**.
+By default ODM starts downloading while this window is open, so no time is lost while you decide. **Cancel** drops what it fetched. You can turn this off in **Options → Downloads → Start immediately while Download File Info is open**.
 
 If the folder doesn't exist yet, ODM asks **Do you want to create it?** before it starts.
 
@@ -131,10 +130,7 @@ Copied several links at once, a list or a whole forum post? Choose **Tasks → A
 
 ## Drag and drop
 
-1. Choose **Tasks → Show drop target**. A small box with the ODM icon appears and stays on top of other windows.
-2. Drag a link from your browser onto it. ODM adds it as if you had used **Add URL**.
-
-You can also drop magnet links and `.torrent` files on it. Drag the box to move it, and double-click it to bring the main window back. Right-click it for **Show Orbit Download Manager**, **Add new download** and **Hide drop target**.
+Drop a link from your browser onto the main Orbit window to add it. You can also drop magnet links and `.torrent` files on the download list.
 
 ## Batch download: many numbered files
 

@@ -1,6 +1,6 @@
 //! The tray icon's picture at the size the shell draws it (#1161). The app icon comes in
-//! hand-made sizes (tools/icon/build_icon.py: 16 to 32 px a tighter crop, the full artwork from 48
-//! px on); the tray gets the one the notification area draws, or the nearest larger one scaled
+//! several sizes (tools/icon/build_icon.mjs). The tray takes the Windows shell design at its own
+//! size or the nearest larger one scaled
 //! down here, never the 256 px one: Windows shrank that to 16–32 px with a poor filter, and the
 //! icon looked blocky beside the others.
 //!
@@ -19,6 +19,21 @@
 pub const MADE: [u32; 8] = [16, 20, 24, 32, 48, 64, 128, 256];
 
 /// The hand-made picture of `size` px (one of [`MADE`]), a PNG.
+#[cfg(windows)]
+fn png(size: u32) -> &'static [u8] {
+    match size {
+        16 => include_bytes!("../../assets/icons/app/odm-shell-16.png"),
+        20 => include_bytes!("../../assets/icons/app/odm-shell-20.png"),
+        24 => include_bytes!("../../assets/icons/app/odm-shell-24.png"),
+        32 => include_bytes!("../../assets/icons/app/odm-shell-32.png"),
+        48 => include_bytes!("../../assets/icons/app/odm-shell-48.png"),
+        64 => include_bytes!("../../assets/icons/app/odm-shell-64.png"),
+        128 => include_bytes!("../../assets/icons/app/odm-shell-128.png"),
+        _ => include_bytes!("../../assets/icons/app/odm-window.png"),
+    }
+}
+
+#[cfg(not(windows))]
 fn png(size: u32) -> &'static [u8] {
     match size {
         16 => include_bytes!("../../assets/icons/app/odm-16.png"),

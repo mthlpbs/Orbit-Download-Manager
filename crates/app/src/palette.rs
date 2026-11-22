@@ -519,6 +519,8 @@ pub enum CaptionLook {
     /// Mac OS X: a shaded grey bar, the title centred, small round gel buttons whose glyphs
     /// show under the pointer.
     Aqua,
+    /// Modern macOS-inspired flat title bar with leading window controls.
+    SwiftUi,
 }
 
 /// How the keyboard focus is drawn around a control.
@@ -574,6 +576,7 @@ impl Controls {
             ("caption", "luna") => self.caption = CaptionLook::Luna,
             ("caption", "aero") => self.caption = CaptionLook::Aero,
             ("caption", "aqua") => self.caption = CaptionLook::Aqua,
+            ("caption", "swiftui") => self.caption = CaptionLook::SwiftUi,
             ("focus", "dotted") => self.focus = FocusLook::Dotted,
             ("focus", "ring") => self.focus = FocusLook::Ring,
             ("focus", "frame") => self.focus = FocusLook::Frame,
@@ -623,7 +626,7 @@ pub static CLASSIC: Theme = Theme {
 /// (written out above), then the ones shipped as theme files (`assets/themes/`, in the format
 /// users write, so they double as examples). Native follows the system and is made when chosen
 /// (`crate::native`).
-pub fn builtins() -> [&'static Theme; 9] {
+pub fn builtins() -> [&'static Theme; 11] {
     static HIGH_CONTRAST: std::sync::LazyLock<Theme> = std::sync::LazyLock::new(|| {
         crate::themefile::builtin(
             "high-contrast",
@@ -652,6 +655,12 @@ pub fn builtins() -> [&'static Theme; 9] {
     static EMERALD: std::sync::LazyLock<Theme> = std::sync::LazyLock::new(|| {
         crate::themefile::builtin("emerald", include_str!("../assets/themes/emerald.toml"))
     });
+    static WINUI: std::sync::LazyLock<Theme> = std::sync::LazyLock::new(|| {
+        crate::themefile::builtin("winui", include_str!("../assets/themes/winui.toml"))
+    });
+    static SWIFTUI: std::sync::LazyLock<Theme> = std::sync::LazyLock::new(|| {
+        crate::themefile::builtin("swiftui", include_str!("../assets/themes/swiftui.toml"))
+    });
     [
         &CLASSIC,
         &HIGH_CONTRAST,
@@ -662,6 +671,8 @@ pub fn builtins() -> [&'static Theme; 9] {
         &AERO,
         &AQUA,
         &EMERALD,
+        &WINUI,
+        &SWIFTUI,
     ]
 }
 
@@ -868,6 +879,16 @@ mod tests {
                 "emerald",
                 "Emerald",
                 include_str!("../assets/themes/emerald.toml"),
+            ),
+            (
+                "winui",
+                "WinUI",
+                include_str!("../assets/themes/winui.toml"),
+            ),
+            (
+                "swiftui",
+                "SwiftUI",
+                include_str!("../assets/themes/swiftui.toml"),
             ),
         ] {
             let v: serde_json::Value = toml::from_str(text).unwrap();

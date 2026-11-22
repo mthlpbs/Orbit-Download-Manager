@@ -50,6 +50,7 @@ pub struct CaptureRules {
     pub advanced_integration: bool,
     /// (browser name as Options lists it, capture from it?)
     pub browsers: Vec<(String, bool)>,
+    pub custom_browsers: Vec<(String, String)>,
     pub auto_types: String,
     pub excluded_sites: String,
     pub excluded_addresses: Vec<String>,
@@ -79,6 +80,7 @@ impl Default for CaptureRules {
         CaptureRules {
             advanced_integration: true,
             browsers: Vec::new(),
+            custom_browsers: Vec::new(),
             auto_types: DEFAULT_AUTO_TYPES.into(),
             excluded_sites: DEFAULT_EXCLUDED_SITES.into(),
             excluded_addresses: Vec::new(),
@@ -422,6 +424,24 @@ pub fn browser_named(user_agent: &str, brands: &[String]) -> &'static str {
     } else {
         browser_of(user_agent)
     }
+}
+
+pub fn configured_browser<'a>(
+    browsers: &'a [(String, String)],
+    processes: &[String],
+) -> Option<&'a str> {
+    fn normalized(path: &str) -> String {
+        path.trim_start_matches(r"\\?\")
+            .replace('/', "\\")
+            .to_lowercase()
+    }
+    processes.iter().find_map(|path| {
+        let path = normalized(path);
+        browsers
+            .iter()
+            .find(|(_, program)| normalized(program) == path)
+            .map(|(name, _)| name.as_str())
+    })
 }
 
 /// The browser a User-Agent belongs to, by the names Options lists. Brave says it is Chrome.

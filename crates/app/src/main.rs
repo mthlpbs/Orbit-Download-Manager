@@ -56,6 +56,7 @@ mod resumeread;
 mod rss;
 mod rssdlg;
 mod scale;
+mod scanner;
 mod scheduler;
 mod schemes;
 mod scrollbar;
@@ -92,7 +93,7 @@ pub fn window_builder() -> egui::ViewportBuilder {
 }
 
 /// The main window's title (dialogs find their owner by it).
-pub const MAIN_TITLE: &str = concat!("Orbit Download Manager ", env!("CARGO_PKG_VERSION"));
+pub const MAIN_TITLE: &str = "Orbit Download Manager";
 
 /// The Windows window icon matches the executable's icon used by the taskbar.
 #[cfg(windows)]

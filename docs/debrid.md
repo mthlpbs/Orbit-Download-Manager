@@ -67,8 +67,7 @@ the list whose service takes torrents (Mega-Debrid doesn't, yet):
 
 ## What happens to a link
 
-- Add URL, the clipboard, the browser's **Download with Orbit Download Manager** link menu,
-  and batch downloads go through the account when its service supports
+- Add URL, the clipboard and batch downloads go through the account when its service supports
   the link's host.
 - A download the browser had already started (ODM took it over from the browser) is
   downloaded as it is: the host is already sending the file.

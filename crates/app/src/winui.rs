@@ -2164,6 +2164,16 @@ pub fn edit(ui: &mut Ui, rc: Rect, value: &mut String, enabled: bool, password: 
     resp
 }
 
+/// An optional field keeps a muted frame while blank and remains editable.
+pub fn optional_edit(ui: &mut Ui, rc: Rect, value: &mut String) {
+    edit_frame(ui.painter(), rc, !value.trim().is_empty());
+    let resp = edit_text(ui, rc, value, true, false, 5.0);
+    edit_focus_line(ui, &resp, rc);
+    if resp.changed() {
+        ui.ctx().request_repaint();
+    }
+}
+
 /// A text box's focus, as Windows 11 shows it: an accent line along its bottom edge.
 pub fn edit_focus_line(ui: &Ui, resp: &Response, rc: Rect) {
     if resp.has_focus() {
@@ -6208,6 +6218,47 @@ pub fn icon_button_light(ui: &mut Ui, rc: Rect, id: &str, enabled: bool, tip: &s
     resp.on_hover_text(crate::i18n::t(tip))
 }
 
+/// An unobstructed chain-link glyph that copies the full address.
+pub fn copy_link_button(ui: &mut Ui, rc: Rect, id: &str, url: &str) {
+    let resp = ui.interact(rc, widget_id(ui, id), Sense::click());
+    let label = crate::i18n::t("Copy link");
+    expose(&resp, egui::Role::Button, label, true, None);
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
+    let p = ui.painter();
+    let center = rc.center();
+    let ink = if resp.hovered() || (resp.has_focus() && keyboard_in_use(ui.ctx())) {
+        accent()
+    } else {
+        LIGHT_TEXT()
+    };
+    let stroke = Stroke::new(1.5, ink);
+    let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+    let at = |x, y| center + diagonal * vec2(x + y, y - x);
+    let draw = |points: Vec<Pos2>| {
+        p.circle_filled(points[0], stroke.width / 2.0, ink);
+        p.circle_filled(points[points.len() - 1], stroke.width / 2.0, ink);
+        p.line(points, stroke);
+    };
+    // The two open ends face each other. A short stroke joins them along the diagonal.
+    for sign in [1.0, -1.0] {
+        let end = |x, y| at(sign * x, sign * y);
+        let mut link = vec![end(-0.7, -2.8)];
+        for i in 0..=12 {
+            let angle = std::f32::consts::PI * i as f32 / 12.0;
+            let (sin, cos) = angle.sin_cos();
+            link.push(end(-4.5 - 2.8 * sin, -2.8 * cos));
+        }
+        link.push(end(-0.7, 2.8));
+        draw(link);
+    }
+    draw(vec![at(-2.7, 0.0), at(2.7, 0.0)]);
+    if resp.clicked() {
+        crate::copy_text(ui.ctx(), url.to_owned());
+    }
+}
+
 /// The flat icon button with our "to the notification area" glyph, drawn in the text ink: hides
 /// a window to the tray (#63) where the system draws the title bar (Linux, macOS). `tip` is
 /// English, translated here.
@@ -6302,6 +6353,8 @@ pub mod caption {
         circle: Option<f32>,
         /// The window's icon at the start (the system menu's place).
         icon: bool,
+        /// Window controls arranged from the leading edge.
+        leading: bool,
         /// The title centred in the bar (else after the icon), and in bold.
         centred: bool,
         bold: bool,
@@ -6323,6 +6376,7 @@ pub mod caption {
             end: 0.0,
             circle: None,
             icon: true,
+            leading: false,
             centred: false,
             bold: false,
             invert: false,
@@ -6388,6 +6442,16 @@ pub mod caption {
                 centred: true,
                 era: Some(Shine::Aqua),
                 tile: vec2(15.0, 15.0),
+                ..windows
+            },
+            CaptionLook::SwiftUi => Style {
+                button_w: 20.0,
+                close_w: 20.0,
+                end: 8.0,
+                circle: Some(12.0),
+                leading: true,
+                icon: false,
+                centred: true,
                 ..windows
             },
         }
@@ -6595,6 +6659,35 @@ pub mod caption {
         let close = b == CaptionButton::Close;
         let st = style();
         let maximized = ui.ctx().input(|i| i.viewport().maximized) == Some(true);
+        if st.leading && b != CaptionButton::ToTray {
+            let color = match b {
+                CaptionButton::Close => Color32::from_rgb(255, 95, 87),
+                CaptionButton::Minimize => Color32::from_rgb(254, 188, 46),
+                _ => Color32::from_rgb(40, 200, 65),
+            };
+            let color = if !enabled || !active {
+                crate::theme::colors().caption_button
+            } else if pressed {
+                crate::derive::shade(color, -0.16)
+            } else {
+                color
+            };
+            let center = rc.center().round();
+            p.circle_filled(center, 6.0, color);
+            if hover || pressed || resp.has_focus() {
+                b.glyph(
+                    ui,
+                    p,
+                    center,
+                    Color32::from_black_alpha(185),
+                    maximized,
+                    0.55,
+                    1.4,
+                );
+            }
+            show_focus(ui, &resp, Rect::from_center_size(center, vec2(14.0, 14.0)));
+            return resp.clicked();
+        }
         if let Some(era) = st.era {
             era_button(
                 ui,
@@ -6780,6 +6873,38 @@ pub mod caption {
         pub top: Color32,
     }
 
+    #[derive(Clone, Copy)]
+    pub enum CaptionMark {
+        App,
+        Download(Option<f64>),
+    }
+
+    fn download_mark(p: &Painter, center: Pos2, frac: f64) {
+        let done = crate::theme::colors().progress_bar;
+        let pending = crate::theme::colors().meter_edge;
+        let fraction = frac.clamp(0.0, 1.0) as f32;
+        let large = fraction > 0.5;
+        let radius = 6.0;
+        p.circle_filled(center, radius, if large { done } else { pending });
+        let sweep = if large { 1.0 - fraction } else { fraction };
+        if sweep > 0.0 {
+            let start = if large { fraction } else { 0.0 };
+            let steps = (24.0 * sweep).ceil() as u32;
+            let points = std::iter::once(center)
+                .chain((0..=steps).map(|i| {
+                    let a = (start + sweep * i as f32 / steps as f32) * std::f32::consts::TAU
+                        - std::f32::consts::FRAC_PI_2;
+                    center + vec2(a.cos(), a.sin()) * radius
+                }))
+                .collect();
+            p.add(egui::Shape::convex_polygon(
+                points,
+                if large { pending } else { done },
+                Stroke::NONE,
+            ));
+        }
+    }
+
     /// A title bar we draw ourselves (where the window's frame is ours: win32::thin_frame): the
     /// window's icon and `title`, then `buttons` (each with its enabled state) from the window's end
     /// inwards, mirrored right to left. The title is exposed as the bar's label. The rest of the bar
@@ -6790,6 +6915,7 @@ pub mod caption {
         rect: Rect,
         title: &str,
         buttons: &[(CaptionButton, bool)],
+        mark: CaptionMark,
     ) -> TitleBar {
         // ODM_TEST_ACTIVE: every bar drawn as the active window's (pictures of windows off the
         // screens, which never have the focus).
@@ -6815,13 +6941,27 @@ pub mod caption {
         let mut rects = Vec::with_capacity(buttons.len());
         // From the window's end inwards, each as wide as its kind is.
         let mut from_end = st.end;
-        for (b, enabled) in buttons {
+        let position = |button| buttons.iter().position(|(b, _)| *b == button);
+        let swap = position(CaptionButton::Minimize).zip(position(CaptionButton::Maximize));
+        for (i, (b, enabled)) in buttons.iter().enumerate() {
             let bw = if *b == CaptionButton::Close {
                 st.close_w
             } else {
                 st.button_w
             };
-            let x0 = if rtl {
+            let x0 = if st.leading {
+                let slot = match swap {
+                    Some((min, max)) if i == min => max,
+                    Some((min, max)) if i == max => min,
+                    _ => i,
+                };
+                let offset = st.end + slot as f32 * st.button_w;
+                if rtl {
+                    rect.right() - offset - bw
+                } else {
+                    rect.left() + offset
+                }
+            } else if rtl {
                 rect.left() + from_end
             } else {
                 rect.right() - from_end - bw
@@ -6835,24 +6975,37 @@ pub mod caption {
         }
         // The frame's word on Maximize holds for this bar only.
         FRAME_MAX.with(|c| c.set((false, false)));
-        let buttons_w = from_end;
+        let (leading_w, buttons_w) = if st.leading {
+            (from_end + 4.0, 0.0)
+        } else {
+            (0.0, from_end)
+        };
         // Without an icon, the title keeps a little room from the bar's start.
-        let icon_w = if st.icon { CAPTION_ICON_W } else { 12.0 };
-        if st.icon {
+        let has_mark = st.icon || matches!(mark, CaptionMark::Download(_));
+        let icon_w = if has_mark { CAPTION_ICON_W } else { 12.0 };
+        if has_mark {
             let icon_c = if rtl {
-                pos2(rect.right() - 16.0, rect.center().y)
+                pos2(rect.right() - leading_w - 16.0, rect.center().y)
             } else {
-                pos2(rect.left() + 16.0, rect.center().y)
+                pos2(rect.left() + leading_w + 16.0, rect.center().y)
             };
-            egui::Image::new(egui::include_image!("../assets/icons/app/odm-32.png"))
-                .paint_at(ui, Rect::from_center_size(icon_c.round(), vec2(16.0, 16.0)));
+            match mark {
+                CaptionMark::App => {
+                    egui::Image::new(egui::include_image!("../assets/icons/app/odm-32.png"))
+                        .paint_at(ui, Rect::from_center_size(icon_c.round(), vec2(16.0, 16.0)))
+                }
+                CaptionMark::Download(frac) => {
+                    download_mark(&p, icon_c.round(), frac.unwrap_or(0.0))
+                }
+            }
         }
-        let font = if st.bold {
+        let font = if st.bold && matches!(mark, CaptionMark::App) {
             FontId::new(segoe().size, egui::FontFamily::Name("tahoma-bold".into()))
         } else {
             segoe()
         };
-        let room = rect.width() - icon_w - buttons_w - 12.0;
+        let start_w = leading_w + icon_w;
+        let room = rect.width() - start_w - buttons_w - 12.0;
         let shown = ellipsize(&p, &font, title, room.max(0.0));
         let ink = if active {
             CAPTION_INK()
@@ -6860,18 +7013,24 @@ pub mod caption {
             caption_ink_inactive()
         };
         let (anchor, x) = if rtl {
-            (egui::Align2::RIGHT_CENTER, rect.right() - icon_w)
+            (egui::Align2::RIGHT_CENTER, rect.right() - start_w)
         } else {
-            (egui::Align2::LEFT_CENTER, rect.left() + icon_w)
+            (egui::Align2::LEFT_CENTER, rect.left() + start_w)
         };
         // Windows 8 and GNOME centre the title in the bar (kept clear of the icon and the
         // buttons).
         let (anchor, x) = if st.centred {
             let half = text_width_font(&p, font.clone(), &shown) / 2.0;
             let (lo, hi) = if rtl {
-                (rect.left() + buttons_w + half, rect.right() - icon_w - half)
+                (
+                    rect.left() + buttons_w + half,
+                    rect.right() - start_w - half,
+                )
             } else {
-                (rect.left() + icon_w + half, rect.right() - buttons_w - half)
+                (
+                    rect.left() + start_w + half,
+                    rect.right() - buttons_w - half,
+                )
             };
             (
                 egui::Align2::CENTER_CENTER,
@@ -6922,12 +7081,18 @@ pub mod caption {
         }
         // Without an icon, no system-menu place (Alt+Space and a right-click on the bar still
         // open the system menu).
-        let icon = if !st.icon {
+        let icon = if !has_mark {
             Rect::from_min_size(rect.min, egui::Vec2::ZERO)
         } else if rtl {
-            Rect::from_min_max(pos2(rect.right() - CAPTION_ICON_W, rect.top()), rect.max)
+            Rect::from_min_size(
+                pos2(rect.right() - start_w, rect.top()),
+                vec2(icon_w, rect.height()),
+            )
         } else {
-            Rect::from_min_size(rect.min, vec2(CAPTION_ICON_W, rect.height()))
+            Rect::from_min_size(
+                pos2(rect.left() + leading_w, rect.top()),
+                vec2(icon_w, rect.height()),
+            )
         };
         TitleBar {
             pressed,

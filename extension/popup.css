@@ -71,6 +71,7 @@ input[role="switch"]:disabled { opacity: .45; }
 .setting-text { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; font-weight: 500; }
 .description { color: var(--secondary); font-size: 12px; line-height: 17px; font-weight: 400; }
 .notice { color: var(--secondary); font-size: 12px; line-height: 17px; }
+#link-refresh:empty { position: absolute; }
 #site-note:not([hidden]) { padding: 6px 4px 0; }
 #declined span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-heading { height: 25px; margin-bottom: 8px; }

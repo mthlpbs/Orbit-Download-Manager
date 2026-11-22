@@ -97,9 +97,6 @@ pub struct Settings {
     pub double_click_open: bool,
     /// Ask before deleting downloads ("Don't show this dialog again" clears it).
     pub confirm_delete: bool,
-    /// The confirmation's "Also delete the files from disk", as last answered (IDM keeps it):
-    /// its first state next time, and what happens when it no longer asks.
-    pub delete_files_too: bool,
     /// Categories pane frame width (IDM: 143, frame x 6..149); dragged with the splitter.
     pub categories_width: u32,
     /// The main window as last left: position and size (x, y, width, height, in points at 100 %
@@ -176,6 +173,10 @@ pub struct Settings {
     pub advanced_integration: bool,
     /// General: "Capture downloads from the following browsers" (name, on).
     pub browsers: Vec<(String, bool)>,
+    /// (display name, executable) for browsers added in General → Configure browsers.
+    pub custom_browsers: Vec<(String, String)>,
+    pub scanner_program: String,
+    pub scanner_arguments: String,
     /// File types: extensions taken over automatically (space separated).
     pub auto_types: String,
     /// File types: sites (space separated) and addresses never taken over.
@@ -212,6 +213,8 @@ pub struct Settings {
     /// Downloads → Customize "Download progress" dialog → Edit... (#1041): a download's
     /// progress window opens when it starts. Off, it runs in the list (double-click opens it).
     pub show_progress: bool,
+    /// Whether new progress windows open with the details pane expanded.
+    pub show_progress_details: bool,
     pub only_add_to_queue: bool,
     pub start_immediately: bool,
     pub queue_panel_later: bool,
@@ -431,7 +434,6 @@ impl Default for Settings {
             complete_snoozed_until: None,
             double_click_open: false,
             confirm_delete: true,
-            delete_files_too: false,
             categories_width: 143,
             window: None,
             window_maximized: false,
@@ -461,6 +463,9 @@ impl Default for Settings {
             mv2_extensions: true,
             advanced_integration: true,
             browsers: BROWSERS.iter().map(|b| (b.to_string(), true)).collect(),
+            custom_browsers: Vec::new(),
+            scanner_program: String::new(),
+            scanner_arguments: String::new(),
             auto_types: DEFAULT_AUTO_TYPES.into(),
             excluded_sites: DEFAULT_EXCLUDED_SITES.into(),
             excluded_addresses: Vec::new(),
@@ -478,6 +483,7 @@ impl Default for Settings {
             mark_downloads: true,
             show_start_dialog: true,
             show_progress: true,
+            show_progress_details: true,
             only_add_to_queue: false,
             start_immediately: true,
             queue_panel_later: true,

@@ -532,7 +532,15 @@ fn dialog_window<T>(
                         buttons.push((CaptionButton::Minimize, true));
                     }
                     let hwnd = ui.ctx().data(|d| d.get_temp::<isize>(key.with("hwnd")));
-                    match drawn_title(ui, origin, shown[0], title, &buttons, hwnd) {
+                    match drawn_title(
+                        ui,
+                        origin,
+                        shown[0],
+                        title,
+                        &buttons,
+                        hwnd,
+                        crate::winui::caption::CaptionMark::App,
+                    ) {
                         Some(CaptionButton::Close) => caption_close = true,
                         Some(CaptionButton::Minimize) => crate::dialogs::minimize(ui.ctx(), hwnd),
                         _ => {}
@@ -675,10 +683,11 @@ pub fn drawn_title(
     title: &str,
     buttons: &[(crate::winui::caption::CaptionButton, bool)],
     hwnd: Option<isize>,
+    mark: crate::winui::caption::CaptionMark,
 ) -> Option<crate::winui::caption::CaptionButton> {
     use crate::winui::caption::CAPTION_H;
     let rect = egui::Rect::from_min_size(o, egui::vec2(width, CAPTION_H));
-    let bar = crate::winui::caption::title_bar(ui, rect, title, buttons);
+    let bar = crate::winui::caption::title_bar(ui, rect, title, buttons, mark);
     #[cfg(windows)]
     if let Some(hwnd) = hwnd {
         let ppp = ui.ctx().pixels_per_point();
@@ -1227,6 +1236,7 @@ pub struct FileInfo {
     request: crate::app::RequestParts,
     probe: Arc<Mutex<Option<Probed>>>,
     info: Option<Result<ProbeInfo, String>>,
+    refresh_needed: bool,
     /// The look's open answer, for the download to read instead of asking again (#28).
     kept: Option<odm_engine::KeptAnswer>,
     edited: bool,
@@ -1248,6 +1258,8 @@ pub struct FileInfo {
     /// The download already running while the dialog shows (Options → Downloads → "Start
     /// downloading immediately while displaying Download File Info dialog").
     pub early: Option<u64>,
+    /// A different file accepted from the link-refresh prompt waits for an explicit Start.
+    pub require_start: bool,
     /// The folders downloads were saved to before, newest first (the Save As drop list).
     pub folders: Vec<String>,
     folders_open: bool,
@@ -1289,6 +1301,14 @@ pub enum Start {
 }
 
 impl FileInfo {
+    pub fn description(&self) -> &str {
+        if self.description.trim().is_empty() {
+            ""
+        } else {
+            &self.description
+        }
+    }
+
     /// Opens the dialog and looks the URL up in the background (name, size), like IDM, with
     /// `request`'s headers (the download's own). A download from the browser needs no look-up:
     /// the browser has had the answer, and its name (a link's `download` name, a Unicode
@@ -1351,6 +1371,7 @@ impl FileInfo {
             description: String::new(),
             remember: false,
             probe,
+            refresh_needed: false,
             info,
             kept: None,
             edited: false,
@@ -1362,6 +1383,7 @@ impl FileInfo {
             typed: false,
             replacing: ReplaceGate::default(),
             early: None,
+            require_start: false,
             folders: Vec::new(),
             folders_open: false,
             new_category: false,
@@ -1383,6 +1405,7 @@ impl FileInfo {
         self.through = self.route.through(&self.url);
         self.probe = start_probe(&self.rt, ctx, &self.url, &self.request);
         self.info = None;
+        self.refresh_needed = false;
         // The old way's answer is closed.
         self.kept = None;
     }
@@ -1516,6 +1539,37 @@ impl FileInfo {
         matches!(self.info, Some(Ok(_)))
     }
 
+    pub fn refresh_needed(&self) -> bool {
+        self.refresh_needed
+            && !self.context.private
+            && self.context.post.is_none()
+            && self
+                .context
+                .page_url
+                .as_deref()
+                .or(self.context.referer.as_deref())
+                .is_some_and(crate::freshlink::web_address)
+    }
+
+    /// The engine can create a category folder as it starts. A manually chosen missing folder
+    /// still goes through the dialog's confirmation.
+    pub fn early_folder(&mut self) -> bool {
+        match self.folder_found() {
+            Some(true) => true,
+            Some(false) => {
+                !self.edited
+                    && self.dest().parent().is_some_and(|p| {
+                        p == crate::model::category_folder(
+                            self.category,
+                            &self.downloads,
+                            &self.dirs,
+                        )
+                    })
+            }
+            None => false,
+        }
+    }
+
     /// The name in Save As is only the address's guess: not edited, and no answer (the
     /// browser's, the look-up's) gave one. The server names the file when it starts (#28).
     pub fn name_guessed(&self) -> bool {
@@ -1634,10 +1688,13 @@ impl FileInfo {
         if self.info.is_none()
             && let Some(res) = self.probe.lock().unwrap().take()
         {
-            let res = res.map(|(pi, kept)| {
-                self.kept = kept;
-                pi
-            });
+            self.refresh_needed = res.as_ref().is_err_and(|e| e.wants_new_address());
+            let res = res
+                .map(|(pi, kept)| {
+                    self.kept = kept;
+                    pi
+                })
+                .map_err(|e| crate::errors::describe(&e));
             if let (Ok(pi), false) = (&res, self.edited) {
                 self.category = Category::of(&pi.file_name);
                 let dir = crate::model::category_folder(self.category, &self.downloads, &self.dirs);
@@ -1824,20 +1881,18 @@ impl FileInfo {
                 // Greyed as IDM shows it, and still copyable.
                 winui::copyable(ui, folder_rc, "remembered-folder", &folder, false);
 
+                winui::optional_edit(ui, r(o, 96.0, 148.0, 366.0, 23.0), &mut self.description);
                 // i18n: noun: label before a free-text box describing the file
                 winui::text_right(
                     &p,
                     o.x + 87.0,
                     o.y + 161.0,
                     crate::i18n::t("Description"),
-                    winui::TEXT(),
-                );
-                winui::edit(
-                    ui,
-                    r(o, 96.0, 148.0, 366.0, 23.0),
-                    &mut self.description,
-                    true,
-                    false,
+                    if self.description().is_empty() {
+                        winui::MUTED()
+                    } else {
+                        winui::TEXT()
+                    },
                 );
 
                 // Through a debrid account (#44): ticked, the service unlocks the link; unticked,
@@ -2083,7 +2138,7 @@ fn cancel_waiting(ctx: &egui::Context, n: usize) -> Outcome<bool> {
     question(
         ctx,
         "cancel-waiting",
-        "Orbit Download Manager",
+        "Cancel downloads",
         [374.0, 100.0 + extra],
         false,
         winui::BG(),
@@ -2141,7 +2196,7 @@ fn cancel_waiting(ctx: &egui::Context, n: usize) -> Outcome<bool> {
 /// Look `url` up in the background (name, size) as the download will ask it (`request`), the
 /// answer landing in the slot returned.
 /// A look's result: what it learned, and its open answer when the download can read it.
-type Probed = Result<(ProbeInfo, Option<odm_engine::KeptAnswer>), String>;
+type Probed = Result<(ProbeInfo, Option<odm_engine::KeptAnswer>), odm_engine::Error>;
 
 fn start_probe(
     rt: &tokio::runtime::Handle,
@@ -2153,10 +2208,7 @@ fn start_probe(
     let (slot, url, ctx) = (probe.clone(), url.clone(), ctx.clone());
     let (headers, opts) = (request.headers.clone(), request.opts.clone());
     rt.spawn(async move {
-        // In the interface language (the engine's own words are English).
-        let res = odm_engine::probe_kept(url, headers, &opts)
-            .await
-            .map_err(|e| crate::errors::describe(&e));
+        let res = odm_engine::probe_kept(url, headers, &opts).await;
         *slot.lock().unwrap() = Some(res);
         ctx.request_repaint();
     });
@@ -2170,6 +2222,11 @@ pub struct Complete {
     pub url: String,
     pub path: PathBuf,
     pub size: u64,
+    transfer_stats: Option<model::TransferStats>,
+    pub virus_check: Option<crate::scanner::VirusCheck>,
+    preview_image: crate::launch::Asked<(PathBuf, u32), Option<Arc<egui::ColorImage>>>,
+    preview: Option<((PathBuf, u32), egui::TextureHandle)>,
+    folder_download: bool,
     pub dont_show: bool,
     /// What went wrong besides, in the interface language (a video's subtitles, #68): one line
     /// under the size.
@@ -2180,6 +2237,8 @@ pub struct Complete {
     /// Open was pressed: the file is looked for and handed to its program off the window's
     /// thread (#743); the box closes when it opened, and stays (for Open folder) when it didn't.
     pub opening: Option<crate::launch::Asked<PathBuf, bool>>,
+    #[cfg(windows)]
+    file_menu: Option<crate::win32::PreparedFileMenu>,
     /// Snooze picked a time (#741): the window closes, and no other opens until then.
     pub snooze: Option<crate::finish::SnoozeFor>,
     /// The file was dragged out of the box to a place ODM couldn't learn (#869): Open and Open
@@ -2196,13 +2255,64 @@ impl Complete {
             url: i.file_address().to_string(),
             path: i.dest.clone(),
             size: i.size.unwrap_or(i.downloaded),
+            transfer_stats: i.transfer_stats,
+            virus_check: i.virus_check,
+            preview_image: Default::default(),
+            preview: None,
+            folder_download: i.gallery.is_some(),
             dont_show: false,
             notices: i.notices.clone(),
             seen: false,
             opening: None,
+            #[cfg(windows)]
+            file_menu: None,
             snooze: None,
             moved_away: i.moved_away,
         }
+    }
+
+    fn paint_preview(&mut self, ui: &Ui, p: &egui::Painter, o: Pos2) {
+        let rect = r(o, 11.0, 10.0, 32.0, 32.0);
+        if !self.moved_away {
+            let ctx = ui.ctx();
+            let px = (rect.width() * ctx.pixels_per_point())
+                .round()
+                .clamp(1.0, 256.0) as u32;
+            let key = (self.path.clone(), px);
+            if self.preview.as_ref().is_none_or(|(k, _)| *k != key) {
+                if let Some(Some(image)) = self.preview_image.get(
+                    &key,
+                    std::time::Duration::MAX,
+                    std::time::Duration::ZERO,
+                    Some(ctx),
+                    |(path, px)| crate::fileicons::preview(path, *px).map(Arc::new),
+                ) {
+                    let texture = ctx.load_texture(
+                        "completed-file-preview",
+                        (*image).clone(),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.preview = Some((key.clone(), texture));
+                }
+            }
+            if let Some((k, texture)) = &self.preview
+                && *k == key
+            {
+                let native_size = texture.size_vec2();
+                let scale = (rect.width() / native_size.x).min(rect.height() / native_size.y);
+                let image_rect = egui::Rect::from_center_size(rect.center(), native_size * scale);
+                let uv = egui::Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
+                p.image(texture.id(), image_rect, uv, egui::Color32::WHITE);
+                return;
+            }
+        }
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let kind = if self.folder_download {
+            crate::fileicons::Kind::Folder
+        } else {
+            crate::fileicons::Kind::File(&name)
+        };
+        crate::fileicons::paint(ui, p, kind, rect);
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<()> {
@@ -2218,39 +2328,70 @@ impl Complete {
             !self.seen,
             |ui, o| {
                 let p = ui.painter().clone();
-                // The system's open folder (IDM shows one here): the shared file icons'.
-                crate::fileicons::paint_at(
-                    ui,
-                    &p,
-                    crate::fileicons::Kind::FolderOpen,
-                    o + vec2(10.0, 11.0),
-                    32.0,
-                );
+                self.paint_preview(ui, &p, o);
                 winui::text(
                     &p,
                     o.x + 51.0,
-                    o.y + 21.0,
+                    o.y + 17.0,
                     crate::i18n::t("Download complete"),
                     winui::TEXT(),
                 );
-                let line = crate::i18n::fmt(
-                    crate::i18n::t("Downloaded {size} ({bytes} Bytes)"),
-                    &[
-                        ("size", &dialog_size(self.size)),
-                        ("bytes", &crate::i18n::integer(self.size)),
-                    ],
-                );
-                winui::text(&p, o.x + 51.0, o.y + 34.0, &line, winui::TEXT());
-                // What didn't come with it (a video's subtitles the site refused), shortened to
-                // the window and whole on hover.
-                if !self.notices.is_empty() {
+                let summary_ink = winui::MUTED();
+                let size = if self.size < 1024 {
+                    crate::i18n::fmt(
+                        crate::i18n::t("{n} KB"),
+                        &[("n", &crate::i18n::decimal(self.size as f64 / 1024.0, 3))],
+                    )
+                } else {
+                    model::size(self.size)
+                };
+                let line =
+                    crate::i18n::fmt(crate::i18n::t("Downloaded {size}"), &[("size", &size)]);
+                winui::text(&p, o.x + 51.0, o.y + 30.0, &line, summary_ink);
+                if let Some(stats) = self.transfer_stats {
+                    let seconds = stats.seconds();
+                    let duration = if seconds < 1.0 {
+                        // i18n: completion dialog, a download that took less than one second
+                        crate::i18n::t("< 1 s").to_owned()
+                    } else {
+                        model::time(seconds)
+                    };
+                    let timing = crate::i18n::fmt(
+                        crate::i18n::t("Time spent: {time} · Average speed: {speed}"),
+                        &[
+                            ("time", &duration),
+                            ("speed", &model::rate(stats.average_rate())),
+                        ],
+                    );
                     winui::fit(
                         ui,
                         &p,
                         o.x + 51.0,
-                        o.y + 52.0,
-                        &self.notices.join(" "),
-                        winui::ERROR(),
+                        o.y + 43.0,
+                        &timing,
+                        summary_ink,
+                        o.x + 444.0,
+                        ("complete-time", self.id),
+                    );
+                }
+                // What didn't come with it (a video's subtitles the site refused), shortened to
+                // the window and whole on hover.
+                if self.virus_check.is_some() || !self.notices.is_empty() {
+                    let status = self.virus_check.map(crate::scanner::VirusCheck::label);
+                    let summary = status
+                        .into_iter()
+                        .chain(self.notices.iter().map(String::as_str))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    let failed = self.virus_check == Some(crate::scanner::VirusCheck::Failed)
+                        || !self.notices.is_empty();
+                    winui::fit(
+                        ui,
+                        &p,
+                        o.x + 51.0,
+                        o.y + 56.0,
+                        &summary,
+                        if failed { winui::ERROR() } else { summary_ink },
                         o.x + 444.0,
                         ("complete-notice", self.id),
                     );
@@ -2336,7 +2477,7 @@ impl Complete {
                             egui::Sense::click_and_drag(),
                         )
                         .on_hover_text(crate::i18n::t(
-                            "Drag the file into a folder or an app. Right-click for the File Explorer menu.",
+                            "Drag the file into a folder or an app. Click for file actions.",
                         ));
                     if grip.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -2345,18 +2486,33 @@ impl Complete {
                     winui::expose(
                         &grip,
                         egui::Role::Button,
-                        crate::i18n::t("File Explorer menu"),
+                        crate::i18n::t("File actions"),
                         true,
                         None,
                     );
-                    if grip.secondary_clicked() || grip.clicked() {
-                        show_file_menu(
-                            ui.ctx(),
-                            crate::i18n::t("Download complete"),
-                            &self.path,
-                            self.moved_away,
-                            Some(grip.interact_pointer_pos().unwrap_or(handle.left_bottom())),
-                        );
+                    if !self.moved_away
+                        && self
+                            .file_menu
+                            .as_ref()
+                            .is_none_or(|menu| !menu.matches(&self.path))
+                    {
+                        self.file_menu =
+                            crate::win32::PreparedFileMenu::start(self.path.clone()).ok();
+                    }
+                    if grip.secondary_clicked()
+                        || grip.clicked()
+                        || (grip.has_focus() && winui::enter_pressed(ui))
+                    {
+                        let title = crate::i18n::t("Download complete");
+                        let at = Some(handle.left_bottom());
+                        let prepared = !self.moved_away
+                            && self
+                                .file_menu
+                                .as_ref()
+                                .is_some_and(|menu| menu.show(title, at, ui.ctx().clone()).is_ok());
+                        if !prepared {
+                            show_file_menu(ui.ctx(), title, &self.path, self.moved_away, at);
+                        }
                     }
                     if grip.drag_started_by(egui::PointerButton::Primary) {
                         drag_downloads_out(
@@ -3077,7 +3233,7 @@ impl TurnOffCountdown {
         question(
             ctx,
             "turn-off",
-            "Orbit Download Manager",
+            "Scheduled power action",
             [374.0, 100.0],
             false,
             winui::LIGHT_BG(),
@@ -3200,42 +3356,39 @@ impl TurnOffCountdown {
 
 // ---- Confirm deletion of downloads (client 374 × 120, light) ----------------------------------
 
-/// "Confirm deletion of downloads": Delete / Remove / Delete All Completed. Asks whether the
-/// files go too (user, 2026-10-29: IDM's checkbox; for an unfinished download its data so far),
-/// for one download or several. `Done((files, dont_show_again))` on Yes.
+/// Confirm removing one or more history entries. An explicit Remove with files can also
+/// delete the downloaded data. `Done((files, dont_show_again))` on Yes.
 pub struct ConfirmDelete {
     pub ids: Vec<u64>,
     /// The file name when there is one download.
     name: String,
     /// One download, not complete (IDM's wording).
     unfinished: bool,
-    files: bool,
+    files: Option<bool>,
     dont_show: bool,
-    /// The files box's answer becomes the next one's default (not after Shift+Delete).
-    pub remember: bool,
 }
 
 impl ConfirmDelete {
-    /// `files`: the checkbox's first state (the last answer, or Shift+Delete).
+    /// `files`: whether this command offers to delete data from disk.
     pub fn new(ids: Vec<u64>, name: String, unfinished: bool, files: bool) -> Self {
         ConfirmDelete {
             ids,
             name,
             unfinished,
-            files,
+            files: files.then_some(true),
             dont_show: false,
-            remember: true,
         }
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<(bool, bool)> {
         let n = self.ids.len() as u64;
         let extra = grow_extra(ctx, "confirm-delete");
+        let files_row = if self.files.is_some() { 26.0 } else { 0.0 };
         question(
             ctx,
             "confirm-delete",
             "Confirm deletion of downloads",
-            [374.0, 146.0 + extra],
+            [374.0, 120.0 + files_row + extra],
             false,
             winui::LIGHT_BG(),
             |ui, o| {
@@ -3274,23 +3427,25 @@ it from Orbit Download Manager list of downloads?",
                     winui::paragraph(&p, o.x + 11.0, o.y + 21.0, &text, black, o.x + 362.0, 13.0);
                 grow_to(ui.ctx(), "confirm-delete", lines, 3);
                 let o = o + vec2(0.0, extra);
-                let files = if n == 1 {
-                    crate::i18n::t("Also delete the file from disk").to_owned()
-                } else {
-                    crate::i18n::fmt(
-                        // i18n: never shown for a single file
-                        &crate::i18n::tn(
-                            n,
-                            "Also delete the {n} file from disk",
-                            "Also delete the {n} files from disk",
-                        ),
-                        &[("n", &crate::i18n::integer(n))],
-                    )
-                };
-                winui::checkbox_light(ui, o + vec2(24.0, 60.0), &mut self.files, &files, true);
+                if let Some(delete) = &mut self.files {
+                    let label = if n == 1 {
+                        crate::i18n::t("Also delete the file from disk").to_owned()
+                    } else {
+                        crate::i18n::fmt(
+                            // i18n: never shown for a single file
+                            &crate::i18n::tn(
+                                n,
+                                "Also delete the {n} file from disk",
+                                "Also delete the {n} files from disk",
+                            ),
+                            &[("n", &crate::i18n::integer(n))],
+                        )
+                    };
+                    winui::checkbox_light(ui, o + vec2(24.0, 60.0), delete, &label, true);
+                }
                 let yes = winui::button_light(
                     ui,
-                    r(o, 94.0, 86.0, 73.0, 21.0),
+                    r(o, 94.0, 60.0 + files_row, 73.0, 21.0),
                     "Yes",
                     ButtonKind::Default,
                     false,
@@ -3298,7 +3453,7 @@ it from Orbit Download Manager list of downloads?",
                 .clicked();
                 let no = winui::button_light(
                     ui,
-                    r(o, 207.0, 86.0, 73.0, 21.0),
+                    r(o, 207.0, 60.0 + files_row, 73.0, 21.0),
                     "No",
                     ButtonKind::Normal,
                     false,
@@ -3306,7 +3461,7 @@ it from Orbit Download Manager list of downloads?",
                 .clicked();
                 winui::checkbox_light(
                     ui,
-                    o + vec2(24.0, 120.0),
+                    o + vec2(24.0, 94.0 + files_row),
                     &mut self.dont_show,
                     "Don't show this dialog again",
                     true,
@@ -3314,7 +3469,7 @@ it from Orbit Download Manager list of downloads?",
                 if no || winui::escape_pressed(ui) {
                     Outcome::Closed
                 } else if yes || winui::enter_pressed(ui) {
-                    Outcome::Done((self.files, self.dont_show))
+                    Outcome::Done((self.files.unwrap_or(false), self.dont_show))
                 } else {
                     Outcome::Open
                 }

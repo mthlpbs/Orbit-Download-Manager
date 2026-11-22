@@ -13,6 +13,7 @@ let batchBusy = false;
 const pending = new Set();
 const rowButtons = new Map();
 let toastTimer;
+let refreshTimer;
 $("help").href = HELP;
 $("support").href = PROJECT;
 
@@ -52,10 +53,42 @@ async function show() {
   $("fix").href = updating ? PROJECT + "/releases/latest" : HELP + "#" + (state.why || "not-installed");
   showDeclined(connected && state.declined);
   current = await currentTab();
+  showLinkRefresh(current);
   let host = "";
   try { const url = new URL(current && current.url); if (/^https?:$/.test(url.protocol)) host = url.hostname; } catch { /* Browser pages have no site preferences. */ }
   await showSite(host, connected);
   await showMedia(current, connected);
+}
+
+function showLinkRefresh(tab) {
+  clearInterval(refreshTimer);
+  const notice = $("link-refresh");
+  if (!tab || tab.incognito || !connected) {
+    notice.textContent = "";
+    return;
+  }
+  let reading = false;
+  const update = async () => {
+    if (reading || document.hidden) return;
+    reading = true;
+    try {
+      const { phase } = await ask({ type: "refresh-state", tab: tab.id });
+      if (tab !== current) return;
+      const copy = {
+        waiting: "Waiting for a new download link",
+        sending: "Sending the download link to Orbit…",
+        resuming: "Link sent to Orbit. Resuming download…",
+      };
+      const text = copy[phase] || "";
+      if (notice.textContent !== text) {
+        notice.textContent = text;
+      }
+    } finally {
+      reading = false;
+    }
+  };
+  update();
+  refreshTimer = setInterval(update, 1200);
 }
 
 async function showSite(host, available) {

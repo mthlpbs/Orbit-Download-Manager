@@ -1,0 +1,54 @@
+name = "SwiftUI"
+icon-set = "metro"
+icons = "mono"
+
+[controls]
+caption = "swiftui"
+focus = "ring"
+field-focus = "ring"
+progress = "bar"
+scroll = "overlay"
+
+[sizes]
+radius = 6
+"radius.part" = 5
+"radius.flyout" = 10
+"radius.menu-item" = 6
+"radius.popup" = 10
+"radius.egui" = 10
+
+[seeds.light]
+background = "#ececf0"
+surface = "#ffffff"
+header = "#f7f7fa"
+text = "#202024"
+accent = "#0062d4"
+selection = "#0062d4"
+error = "#bc2424"
+warning = "#8b5700"
+success = "#17783b"
+
+[light]
+caption = "#f2f2f6"
+"caption.button" = "#c3c3c9"
+"tab.page" = "#f8f8fa"
+"field.readonly" = "#efeff4"
+"focus.ring" = "#0062d4"
+
+[seeds.dark]
+background = "#25252a"
+surface = "#303037"
+header = "#2c2c32"
+text = "#f4f4f6"
+accent = "#59aaff"
+selection = "#2c609d"
+error = "#ff8686"
+warning = "#f6c76e"
+success = "#6bd895"
+
+[dark]
+caption = "#2c2c32"
+"caption.button" = "#6b6b73"
+"tab.page" = "#2b2b31"
+"field.readonly" = "#27272d"
+"focus.ring" = "#59aaff"

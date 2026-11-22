@@ -179,6 +179,26 @@ impl Planner {
             .count()
     }
 
+    /// Plan the first wave before sending any ranges. Splitting on each worker's arrival
+    /// can shorten an already-issued request and leave two workers downloading the same bytes.
+    pub(crate) fn prepare_fresh(&mut self, workers: u32) {
+        let count = u64::from(workers).min(self.size / self.min_split);
+        if count < 2 || self.segs.as_slice() != [fresh(0, self.size, None)] {
+            return;
+        }
+        let width = self.size / count;
+        let extra = self.size % count;
+        let mut start = 0;
+        self.segs = (0..count)
+            .map(|i| {
+                let end = start + width + u64::from(i < extra);
+                let segment = fresh(start, end, None);
+                start = end;
+                segment
+            })
+            .collect();
+    }
+
     /// Next work for free worker `w`. `after` is the end of the segment it just finished, if any.
     /// `None` means there is nothing worth splitting: the worker should stop.
     pub fn assign(&mut self, w: WorkerId, after: Option<u64>) -> Option<Assignment> {

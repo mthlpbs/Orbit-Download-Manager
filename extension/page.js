@@ -27,6 +27,36 @@
     }
   };
 
+  let feedbackHost;
+  let feedbackTimer;
+  const showRefreshFeedback = (message, sender) => {
+    if (sender.id !== ext.runtime.id || message?.type !== "link-refresh-resuming") return;
+    const page = new URL(location.href);
+    page.hash = "";
+    if (message.page !== page.href || !document.documentElement) return;
+
+    feedbackHost?.remove();
+    clearTimeout(feedbackTimer);
+    const host = document.createElement("div");
+    const notice = document.createElement("div");
+    notice.setAttribute("popover", "manual");
+    notice.setAttribute("role", "status");
+    notice.setAttribute("aria-atomic", "true");
+    notice.style.cssText = "box-sizing:border-box;position:fixed;inset:auto 0 24px;margin:0 auto;"
+      + "width:max-content;max-width:calc(100% - 32px);padding:10px 16px;border:0;"
+      + "border-radius:24px;background:#171920;color:#fff;font:14px/1.45 system-ui,sans-serif;"
+      + "box-shadow:0 4px 16px #0005;z-index:2147483647;pointer-events:none";
+    host.attachShadow({ mode: "closed" }).append(notice);
+    document.documentElement.append(host);
+    feedbackHost = host;
+    notice.showPopover?.();
+    requestAnimationFrame(() => {
+      notice.textContent = "Link sent to Orbit. Resuming download…";
+    });
+    feedbackTimer = setTimeout(() => host.remove(), 7000);
+  };
+  ext.runtime.onMessage?.addListener(showRefreshFeedback);
+
   // ---- Safari: the file types to hold links for (Options, as background.js keeps them) --------
 
   let skipKey = "Alt";
@@ -148,6 +178,9 @@
       removeEventListener("auxclick", note, true);
       removeEventListener("click", follow, false);
       ext.storage.onChanged.removeListener(onStorage);
+      ext.runtime.onMessage?.removeListener(showRefreshFeedback);
+      clearTimeout(feedbackTimer);
+      feedbackHost?.remove();
     },
   };
 })();

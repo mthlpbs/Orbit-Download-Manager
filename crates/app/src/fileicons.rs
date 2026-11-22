@@ -74,6 +74,31 @@ pub(crate) fn system(what: &What, px: u32) -> Option<Native> {
     }
 }
 
+/// A preview of a saved file, looked up off the UI thread.
+pub fn preview(path: &std::path::Path, px: u32) -> Option<egui::ColorImage> {
+    #[cfg(windows)]
+    {
+        crate::win32::file_preview(path, px)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut reader = image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(32 * 1024 * 1024);
+        reader.limits(limits);
+        let thumb = reader.decode().ok()?.thumbnail(px, px).to_rgba8();
+        Some(egui::ColorImage::from_rgba_unmultiplied(
+            [thumb.width() as usize, thumb.height() as usize],
+            thumb.as_raw(),
+        ))
+    }
+}
+
 /// The extension of `name` (after its last dot, lowercase), if it has one.
 fn extension(name: &str) -> Option<String> {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
