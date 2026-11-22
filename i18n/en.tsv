@@ -2637,7 +2637,7 @@
 	Only the first {n} videos are listed.	Only the first {n} videos are listed.
 #. checkbox in a dialog box
 	Only while I'm using the computer	Only while I'm using the computer
-#. button in a dialog box; text in a dialog box; button in a download's Properties window; button in torrentfiles.rs
+#. text in a dialog box; button in a dialog box; button in a download's Properties window; button in torrentfiles.rs
 #. verb: opens the downloaded file
 #. title of the message when a downloaded file can't be opened
 #. verb: opens the file
@@ -2683,6 +2683,10 @@
 #. button in a dialog box
 #. the trailing ... means it opens a window: keep it
 	Open with...	Open with...
+#. button in a dialog box
+#. download complete button while the system opens the saved file
+#. the trailing ... means it opens a window: keep it
+	Opening...	Opening...
 #. text in a download's progress window
 #. tab title: what happens when the download finishes
 	Options on completion	Options on completion
@@ -3708,6 +3712,8 @@
 #. message or event log entry in the main window
 #. {error} = an error message (keep the braces as they are)
 	The file could not be moved: {error}	The file could not be moved: {error}
+#. text in a dialog box
+	The file could not be opened.	The file could not be opened.
 #. message or event log entry in the main window; text in the Options window
 #. {error} = an error message (keep the braces as they are)
 	The file could not be read: {error}	The file could not be read: {error}

@@ -2234,9 +2234,9 @@ pub struct Complete {
     /// Clicked (or activated) once: from then on a window like any other, no longer above every
     /// program's (it shows above them until then, as IDM's does: #77).
     pub seen: bool,
-    /// Open was pressed: the file is looked for and handed to its program off the window's
-    /// thread (#743); the box closes when it opened, and stays (for Open folder) when it didn't.
-    pub opening: Option<crate::launch::Asked<PathBuf, bool>>,
+    /// The result of the current Open request. It belongs to the request even if the file
+    /// is renamed while Windows is opening it.
+    opening: Option<std::sync::mpsc::Receiver<bool>>,
     #[cfg(windows)]
     file_menu: Option<crate::win32::PreparedFileMenu>,
     /// Snooze picked a time (#741): the window closes, and no other opens until then.
@@ -2315,6 +2315,54 @@ impl Complete {
         crate::fileicons::paint(ui, p, kind, rect);
     }
 
+    fn start_open(&mut self, ctx: &egui::Context) {
+        let path = self.path.clone();
+        let moved_away = self.moved_away;
+        let repaint = ctx.clone();
+        let viewport = ctx.viewport_id();
+        let (send, receive) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("open file".into())
+            .spawn(move || {
+                let opened = open_download_now(&path, moved_away);
+                let _ = send.send(opened);
+                repaint.request_repaint_of(viewport);
+                repaint.request_repaint_of(egui::ViewportId::ROOT);
+            });
+        match started {
+            Ok(_) => {
+                self.seen = true;
+                self.opening = Some(receive);
+            }
+            Err(error) => tell(
+                crate::i18n::mark("Open"),
+                open_error(&self.path, &error.to_string()),
+            ),
+        }
+        ctx.request_repaint_of(viewport);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+
+    fn opened(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(opening) = &self.opening else {
+            return false;
+        };
+        let opened = match opening.try_recv() {
+            Ok(opened) => opened,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                tell(
+                    crate::i18n::mark("Open"),
+                    crate::i18n::t("The file could not be opened.").into(),
+                );
+                false
+            }
+        };
+        self.opening = None;
+        opened
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<()> {
         let id = format!("complete-{}", self.id);
         self.seen |= notice_seen(ctx, &id);
@@ -2327,6 +2375,9 @@ impl Complete {
             winui::BG(),
             !self.seen,
             |ui, o| {
+                if self.opened() {
+                    return Outcome::Done(());
+                }
                 let p = ui.painter().clone();
                 self.paint_preview(ui, &p, o);
                 winui::text(
@@ -2437,7 +2488,7 @@ impl Complete {
                 let [open_at, with_at, folder_at, close_at] = winui::button_row_from_left(
                     &p,
                     &[
-                        ("Open", 12.0, 90.0),
+                        (winui::widest_label(&p, &["Open", "Opening..."]), 12.0, 90.0),
                         ("Open with...", 115.0, 90.0),
                         ("Open folder", 219.0, 90.0),
                         ("Close", 354.0, 90.0),
@@ -2448,8 +2499,13 @@ impl Complete {
                 )[..] else {
                     unreachable!("four buttons")
                 };
-                // i18n: verb: opens the downloaded file
-                let open = btn(ui, open_at, "Open", ButtonKind::Default);
+                let open = if self.opening.is_some() {
+                    // i18n: download complete button while the system opens the saved file
+                    btn(ui, open_at, "Opening...", ButtonKind::Disabled)
+                } else {
+                    // i18n: verb: opens the downloaded file
+                    btn(ui, open_at, "Open", ButtonKind::Default)
+                };
                 let with = btn(ui, with_at, "Open with...", ButtonKind::Normal);
                 let folder = btn(ui, folder_at, "Open folder", ButtonKind::Normal);
                 // i18n: verb: closes this window
@@ -2546,27 +2602,7 @@ impl Complete {
                 let dragging = crate::win32::dragging_out();
                 #[cfg(not(windows))]
                 let dragging = false; // the grip is Windows-only
-                // A file that can't open says why (the box stays for Open folder). Looked for and
-                // handed over off the window's thread (#743): the box closes once it opened.
-                let opened = self.opening.as_ref().and_then(|a| a.answer(&self.path));
-                if opened.is_some() {
-                    self.opening = None;
-                }
-                if (open.clicked() || (!dragging && !grip_uses_enter && winui::enter_pressed(ui)))
-                    && self.opening.is_none()
-                {
-                    let opening = crate::launch::Asked::default();
-                    let moved_away = self.moved_away;
-                    let _ = opening.get(
-                        &self.path,
-                        std::time::Duration::MAX,
-                        std::time::Duration::ZERO,
-                        Some(ui.ctx()),
-                        move |p| open_download_now(p, moved_away),
-                    );
-                    self.opening = Some(opening);
-                }
-                if opened == Some(true) || self.snooze.is_some() {
+                if self.snooze.is_some() {
                     Outcome::Done(())
                 } else if with.clicked() {
                     open_download_with(&self.path, self.moved_away);
@@ -2577,6 +2613,12 @@ impl Complete {
                 } else if close.clicked() || (!dragging && winui::escape_pressed(ui)) {
                     Outcome::Done(())
                 } else {
+                    if self.opening.is_none()
+                        && (open.clicked()
+                            || (!dragging && !grip_uses_enter && winui::enter_pressed(ui)))
+                    {
+                        self.start_open(ui.ctx());
+                    }
                     Outcome::Open
                 }
             },
@@ -3661,7 +3703,7 @@ pub fn open_download(path: &Path, moved_away: bool) {
     });
 }
 
-/// Open a file with the system default application. On Windows, uses Win32 ShellExecuteW
+/// Open a file with the system default application. On Windows, uses Win32 ShellExecuteExW
 /// to respect user associations (such as 7-Zip for .zip archives) without explorer.exe failures (#811).
 fn open_file_platform(path: &Path) -> Result<(), std::io::Error> {
     #[cfg(windows)]
@@ -3678,8 +3720,7 @@ fn open_file_platform(path: &Path) -> Result<(), std::io::Error> {
 }
 
 /// [`open_download`], waited for: true when the file was handed to the system. For a thread
-/// other than the window's (Download complete asks it through `launch::Asked`: whether it
-/// failed decides whether the box stays open).
+/// other than the window's. The Download complete window stays open if it fails.
 pub fn open_download_now(path: &Path, moved_away: bool) -> bool {
     hand_over(path, moved_away, |p| {
         open_file_platform(p).map_err(|e| e.to_string())
@@ -3774,19 +3815,21 @@ fn hand_over(
     moved_away: bool,
     hand: impl FnOnce(&Path) -> Result<(), String>,
 ) -> bool {
-    let name = crate::i18n::isolate(&path.file_name().unwrap_or_default().to_string_lossy());
-    let failed = use_download(path, moved_away, hand, |error| {
-        crate::i18n::fmt(
-            crate::i18n::t("{file} could not be opened: {error}"),
-            &[("file", &name), ("error", error)],
-        )
-    });
+    let failed = use_download(path, moved_away, hand, |error| open_error(path, error));
     let Err(failed) = failed else {
         return true;
     };
     // i18n: title of the message when a downloaded file can't be opened
     tell(crate::i18n::mark("Open"), failed);
     false
+}
+
+fn open_error(path: &Path, error: &str) -> String {
+    let name = crate::i18n::isolate(&path.file_name().unwrap_or_default().to_string_lossy());
+    crate::i18n::fmt(
+        crate::i18n::t("{file} could not be opened: {error}"),
+        &[("file", &name), ("error", error)],
+    )
 }
 
 /// Show the file selected in the file manager (its folder, when the file is gone). Returns at
@@ -4702,6 +4745,35 @@ pub fn ensure_replace_asked<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complete_handles_launch_results_after_the_saved_path_changes() {
+        let item = model::Item::new(
+            1,
+            "https://example.com/test.txt".parse().unwrap(),
+            PathBuf::from("test.txt"),
+            Category::General,
+        );
+        let mut complete = Complete::of(&item);
+        let (send, receive) = std::sync::mpsc::channel();
+        complete.opening = Some(receive);
+        assert!(!complete.opened());
+        assert!(complete.opening.is_some());
+
+        complete.path = PathBuf::from("renamed.txt");
+        send.send(false).unwrap();
+        assert!(!complete.opened());
+        assert!(complete.opening.is_none(), "a failed launch can be retried");
+
+        let (send, receive) = std::sync::mpsc::channel();
+        complete.opening = Some(receive);
+        complete.path = PathBuf::from("renamed-again.txt");
+        send.send(true).unwrap();
+        assert!(
+            complete.opened(),
+            "success closes the dialog for this request"
+        );
+    }
 
     /// A dialog that opened over the browser stays on its own for as long as it is open, even
     /// once it is the window in front (its frame applied again at a new size); the next opening

@@ -8521,46 +8521,39 @@ mod open_with_tests {
     }
 }
 
-/// Open a file with its registered default application via Win32 `ShellExecuteW` (#811).
+/// Open a file with its registered default application via Win32 `ShellExecuteExW` (#811).
 ///
 /// Unlike invoking `explorer.exe <file>`, which fails with `ExitStatus(1)` on archive files
-/// (.zip, .7z) when a third-party tool such as 7-Zip is the default handler, `ShellExecuteW`
+/// (.zip, .7z) when a third-party tool such as 7-Zip is the default handler, `ShellExecuteExW`
 /// invokes the user's registered file association directly.
 ///
 /// The program starts in the file's folder, as Explorer starts it (#1216): without a folder it
 /// would start in ODM's own working folder, which is `C:\Windows\System32` when Windows started
 /// ODM with the session, and a downloaded program writing beside itself would be refused there.
 pub fn open_file_shell(path: &std::path::Path) -> Result<(), std::io::Error> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let _shell = ShellApartment::enter();
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let folder: Option<Vec<u16>> = std::path::absolute(path).ok().and_then(|p| {
-        p.parent()
-            .map(|d| d.as_os_str().encode_wide().chain(Some(0)).collect())
-    });
-    // SAFETY: lpFile and lpDirectory (or NULL) are null-terminated UTF-16 strings that outlive
-    // the call; lpOperation is NULL so Windows executes the default action for the file type.
-    let ret = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            wide.as_ptr(),
-            std::ptr::null(),
-            folder.as_ref().map_or(std::ptr::null(), |f| f.as_ptr()),
-            SW_SHOWNORMAL,
-        )
+    let path = std::path::absolute(path)?;
+    let wide = open_with_file(&path);
+    let folder = path.parent().map(open_with_file);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // This worker has no message loop and exits after the launch. Let Windows finish the
+        // handoff, including any DDE to a running app, before the worker reports success.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpFile: wide.as_ptr(),
+        lpDirectory: folder.as_ref().map_or(std::ptr::null(), |f| f.as_ptr()),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
     };
-    let code = ret as usize;
-    if code <= 32 {
-        let err = std::io::Error::last_os_error();
-        return Err(if err.raw_os_error().unwrap_or(0) != 0 {
-            err
-        } else {
-            std::io::Error::from_raw_os_error(code as i32)
-        });
+    // SAFETY: the initialized structure and its terminated strings live through the call.
+    // A null verb uses the registered default action. No process handle is requested.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
