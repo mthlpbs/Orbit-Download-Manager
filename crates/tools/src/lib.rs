@@ -20,6 +20,7 @@ pub mod pieces;
 pub mod playlist;
 pub mod preferences;
 pub mod proc;
+pub mod rclone;
 pub mod relay;
 pub mod resolve;
 pub mod servers;
