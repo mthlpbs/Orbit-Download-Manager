@@ -458,6 +458,8 @@ fn menu_answer(step: DupStep, start_now: bool) -> &'static str {
 /// Menu, toolbar and context-menu commands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
+    CloudBrowser,
+    CloudSettings,
     AddUrl,
     ToggleCategories,
     ToggleToolbarItem(usize),
@@ -1188,7 +1190,7 @@ enum Pane {
 }
 
 // Keep this order stable: the settings store one visibility bit per button.
-const TOOLBAR_BUTTONS: [(Icon, &str, Cmd); 11] = [
+const TOOLBAR_BUTTONS: [(Icon, &str, Cmd); 12] = [
     (Icon::AddUrl, "Add URL", Cmd::AddUrl),
     (Icon::AddTorrent, "Add Torrent", Cmd::OpenTorrentFile),
     // i18n: verb: continue the selected downloads
@@ -1209,6 +1211,7 @@ const TOOLBAR_BUTTONS: [(Icon, &str, Cmd); 11] = [
     (Icon::Scheduler, "Scheduler", Cmd::Scheduler),
     (Icon::StartQueue, "Start Queue", Cmd::StartQueue(0)),
     (Icon::StopQueue, "Stop Queue", Cmd::StopQueue(0)),
+    (Icon::Cloud, "Cloud", Cmd::CloudBrowser),
 ];
 
 /// Where Tab (Shift+Tab: `back`) takes the keys from `from` (`None`: nothing had them, after a
@@ -1272,6 +1275,7 @@ pub struct App {
     queues_open: bool,
     add_url: Option<AddUrl>,
     path_config: Option<crate::helpers::Programs>,
+    cloud_browser: Option<crate::cloud::Browser>,
     configured_videos:
         Vec<std::sync::Arc<std::sync::Mutex<Option<Result<crate::videodlg::VideoAdd, String>>>>>,
     file_info: Option<FileInfo>,
@@ -2057,6 +2061,7 @@ impl App {
             list_view: view,
             add_url: None,
             path_config: None,
+            cloud_browser: None,
             configured_videos: Vec::new(),
             about: None,
             updates: None,
@@ -3238,6 +3243,8 @@ impl App {
             "renderer-lost" if crate::offscreen() => crate::renderer::test_device_lost(),
             "helpers" => self.helpers = Some(crate::helpers::Helpers::new()),
             "path-configuration" => self.run(Cmd::PathConfiguration, None, ctx),
+            "cloud" => self.run(Cmd::CloudBrowser, None, ctx),
+            "cloud-settings" => self.run(Cmd::CloudSettings, None, ctx),
             "categories" if crate::offscreen() => {
                 self.show_categories = true;
                 self.view = View::All;
@@ -4032,6 +4039,247 @@ impl App {
 
     /// Start or resume a download; `show` opens its progress dialog (IDM's default), unless
     /// Options → Downloads → Customize "Download progress" dialog turned it off (#1041).
+    fn show_cloud_browser(&mut self, ctx: &egui::Context) {
+        use crate::cloud::{Action, Local, Transfer, TransferRow};
+
+        let Some(mut browser) = self.cloud_browser.take() else {
+            return;
+        };
+        let transfers: Vec<_> = self
+            .items
+            .iter()
+            .rev()
+            .filter(|i| i.is_upload())
+            .map(|i| TransferRow {
+                id: i.id,
+                name: i.file_name.clone(),
+                status: i.status,
+                status_text: i.status_text(),
+                rate: i.rate(),
+                bytes: i.downloaded,
+                size: i.size,
+            })
+            .collect();
+        let (open, actions) = browser.show(ctx, &self.rt, &self.settings.cloud, &transfers);
+        self.cloud_browser = open.then_some(browser);
+        for action in actions {
+            match action {
+                Action::Settings => self.run(Cmd::CloudSettings, None, ctx),
+                Action::Download {
+                    config,
+                    root,
+                    files,
+                } => {
+                    let mut ids = Vec::with_capacity(files.len());
+                    for picked in files {
+                        let Ok(url) =
+                            url::Url::parse(&format!("orbit-cloud://download/{}", self.next_id))
+                        else {
+                            continue;
+                        };
+                        let name = picked
+                            .dest
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or_default();
+                        let category = Category::of(name);
+                        let id = self.push_item(
+                            url,
+                            picked.dest,
+                            category,
+                            String::new(),
+                            picked.size,
+                            None,
+                            Default::default(),
+                            "from Cloud Browser",
+                        );
+                        if let Some(item) = self.item(id) {
+                            item.cloud = Some(Transfer {
+                                source: picked.source,
+                                config: config.clone(),
+                                local: Local::DownloadRoot(root.clone()),
+                            });
+                            item.number_at_start = true;
+                        }
+                        ids.push(id);
+                    }
+                    self.queue_cloud(ids);
+                }
+                Action::Upload {
+                    config,
+                    folder,
+                    paths,
+                } => {
+                    let Some(data) = odm_ipc::data_dir() else {
+                        continue;
+                    };
+                    let mut ids = Vec::with_capacity(paths.len());
+                    for path in paths {
+                        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                            continue;
+                        };
+                        let Ok(source) = folder.child(name) else {
+                            continue;
+                        };
+                        let Ok(url) =
+                            url::Url::parse(&format!("orbit-cloud://upload/{}", self.next_id))
+                        else {
+                            continue;
+                        };
+                        let place = data
+                            .join("cloud-uploads")
+                            .join(self.next_id.to_string())
+                            .join(odm_engine::naming::sanitize(name));
+                        let id = self.push_item(
+                            url,
+                            place,
+                            Category::of(name),
+                            String::new(),
+                            None,
+                            None,
+                            Default::default(),
+                            "for cloud upload",
+                        );
+                        if let Some(item) = self.item(id) {
+                            item.cloud = Some(Transfer {
+                                source,
+                                config: config.clone(),
+                                local: Local::UploadSource(path),
+                            });
+                        }
+                        ids.push(id);
+                    }
+                    self.queue_cloud(ids);
+                }
+                Action::Cancel(id) => {
+                    self.stop_by_hand(id);
+                    if let Some(item) = self.item(id)
+                        && item.live.is_none()
+                        && item.status == Status::Queued
+                    {
+                        item.status = Status::Stopped;
+                    }
+                    self.dirty = true;
+                }
+                Action::Retry(id) => {
+                    self.stopped_by_hand.remove(&id);
+                    self.failures.remove(&id);
+                    if let Some(item) = self.item(id) {
+                        item.status = Status::Queued;
+                    }
+                    if self.queues.iter().any(|q| q.items.contains(&id)) {
+                        for q in &mut self.queues {
+                            if q.items.contains(&id) {
+                                q.running = true;
+                            }
+                        }
+                        self.tick_queues();
+                    } else {
+                        self.queue_cloud(vec![id]);
+                    }
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    fn queue_cloud(&mut self, ids: Vec<u64>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.queue_later(ids, false);
+        if let Some(queue) = self.queues.first_mut() {
+            queue.running = true;
+        }
+        self.tick_queues();
+    }
+
+    fn start_cloud(&mut self, id: u64) {
+        use odm_engine::download::LoopbackEndpoint;
+        use odm_tools::rclone::Error as CloudError;
+        let Some(item) = self.items.iter().find(|item| item.id == id) else {
+            return;
+        };
+        let Some(transfer) = item.cloud.clone() else {
+            return;
+        };
+        let rt = self.rt.clone();
+        let prefs = self.settings.cloud.clone();
+        let url = item.url.clone();
+        let downloaded = item.downloaded;
+        let _runtime = rt.enter();
+        let job = if let Some(root) = transfer.download_root().map(std::path::Path::to_owned) {
+            let path = item.dest.clone();
+            let resume = odm_engine::state::state_path(&path);
+            let target = if item.number_at_start {
+                Destination::Free(path.clone())
+            } else {
+                Destination::File(path.clone())
+            };
+            let opts = odm_engine::Options {
+                max_connections: self
+                    .settings
+                    .max_connections
+                    .clamp(1, self.settings.connection_limit()),
+                speed_limit: item.own_limit.or(self.settings.speed_limit()),
+                global: Some(self.global.clone()),
+                checksum: item.checksum.clone(),
+                expected_size: item.size,
+                ..Default::default()
+            };
+            model::Job::File(Download::managed_http(
+                url,
+                target,
+                resume,
+                opts,
+                downloaded,
+                move |cancel| async move {
+                    let convert = |e: CloudError| match e {
+                        CloudError::Cancelled => odm_engine::Error::Cancelled,
+                        e => odm_engine::Error::Cloud(e.to_string()),
+                    };
+                    tokio::task::spawn_blocking(move || {
+                        crate::cloud::check_destination(&root, &path)
+                    })
+                    .await
+                    .map_err(|_| {
+                        odm_engine::Error::Cloud(
+                            "Could not validate the download destination".into(),
+                        )
+                    })?
+                    .map_err(convert)?;
+                    let (_, client) = crate::cloud::Preferences {
+                        config: Some(transfer.config),
+                        ..prefs
+                    }
+                    .connect(cancel.child_token())
+                    .await
+                    .map_err(convert)?;
+                    let guard = client
+                        .serve(transfer.source, cancel)
+                        .await
+                        .map_err(convert)?;
+                    Ok(LoopbackEndpoint {
+                        url: guard.url.clone(),
+                        headers: guard.headers.clone(),
+                        guard,
+                    })
+                },
+            ))
+        } else {
+            model::Job::CloudUpload(crate::cloud::UploadJob::start(&rt, url, prefs, transfer))
+        };
+        if let Some(item) = self.item(id) {
+            item.live = Some(Live::new(job, downloaded));
+            item.status = Status::Downloading;
+            item.last_try = Some(model::now_stamp());
+            item.error = None;
+            item.snap = None;
+            item.waits_for_address = false;
+        }
+        self.dirty = true;
+    }
+
     fn start(&mut self, id: u64, show: bool) {
         if show
             && !self.headless
@@ -4064,6 +4312,10 @@ impl App {
                 ));
             }
             self.dirty = true;
+            return;
+        }
+        if self.item(id).is_some_and(|i| i.cloud.is_some()) {
+            self.start_cloud(id);
             return;
         }
         // A video from a page: yt-dlp, not the engine.
@@ -4438,6 +4690,8 @@ impl App {
             self.torrent_host.forget(&self.rt, &spec.hash, files);
         } else if files
             && let Some(i) = self.items.iter().find(|i| i.id == id)
+            // Upload source files never belong to the download record.
+            && !i.is_upload()
             // A gallery's folder stays (it may hold other files; #58).
             && i.gallery.is_none()
         {
@@ -8082,7 +8336,9 @@ impl App {
         let Some(i) = self.items.iter().find(|i| i.id == id) else {
             return;
         };
-        if i.status == Status::Complete {
+        if i.is_upload() {
+            self.run(Cmd::CloudBrowser, None, &self.ui_ctx.clone());
+        } else if i.status == Status::Complete {
             crate::dialogs::open_download(&i.dest, i.moved_away);
         } else if !self.progress.iter().any(|p| p.id == id) {
             self.progress.push(Progress::new(id, &self.settings));
@@ -8440,6 +8696,19 @@ impl App {
                 self.toolbar_at = 0;
                 self.dirty = true;
             }
+            Cmd::CloudBrowser => {
+                if self.cloud_browser.is_some() {
+                    crate::cloud::Browser::focus(ctx);
+                } else {
+                    self.cloud_browser = Some(crate::cloud::Browser::default());
+                }
+            }
+            Cmd::CloudSettings => {
+                self.run(Cmd::Options, None, ctx);
+                if let Some(options) = self.options.as_mut() {
+                    options.open_cloud();
+                }
+            }
             Cmd::PathConfiguration => {
                 self.path_config = Some(crate::helpers::Programs::paths());
             }
@@ -8581,7 +8850,13 @@ impl App {
                     Status::Complete => {
                         // Downloaded again: its file is where ODM saved it.
                         i.moved_away = false;
-                        finished.push(i.id);
+                        if !i.is_upload() {
+                            finished.push(i.id);
+                        } else {
+                            for q in self.queues.iter_mut().filter(|q| !q.sync) {
+                                q.items.retain(|id| *id != i.id);
+                            }
+                        }
                     }
                     Status::Error => failed.push(i.id),
                     _ => {}
@@ -9057,6 +9332,7 @@ impl App {
             4 => vec![
                 I("&YT-DLP", Cmd::PathConfiguration, true, false),
                 I("&Torrent", Cmd::TorrentSettings, true, false),
+                I("&Cloud", Cmd::CloudSettings, true, false),
                 Sep,
                 I("&Settings", Cmd::Options, true, false),
             ],
@@ -10224,7 +10500,7 @@ impl App {
         let deletable = picked.iter().any(|i| i.live.is_none());
         let can_stop_all = self.can_stop_all();
         let any_complete = self.items.iter().any(|i| i.status == Status::Complete);
-        let buttons: Vec<_> = TOOLBAR_BUTTONS
+        let mut buttons: Vec<_> = TOOLBAR_BUTTONS
             .into_iter()
             .enumerate()
             .filter(|(i, _)| self.settings.hidden_toolbar_items & (1 << i) == 0)
@@ -10243,6 +10519,17 @@ impl App {
                 (icon, label, enabled, cmd)
             })
             .collect();
+        if let Some(at) = buttons
+            .iter()
+            .position(|(_, _, _, command)| matches!(command, Cmd::CloudBrowser))
+        {
+            let cloud = buttons.remove(at);
+            let place = buttons
+                .iter()
+                .take_while(|(icon, _, _, _)| matches!(icon, Icon::AddUrl | Icon::AddTorrent))
+                .count();
+            buttons.insert(place, cloud);
+        }
         let tb: Vec<_> = buttons.iter().map(|(i, l, e, _)| (*i, *l, *e)).collect();
         let tb_keys = (self.toolbar_keys && free && toolbar_shown)
             .then_some(self.toolbar_at.min(buttons.len().saturating_sub(1)));
@@ -10535,12 +10822,16 @@ impl App {
         // windowing library answers the paste keys by reading the clipboard on the window's
         // thread (#418). The full list: Help → Keyboard shortcuts (`help.rs`).
         if chosen.is_none() && self.popup.is_none() && self.open_menu.is_none() {
-            let (find, next, add, clip) = ctx.input_mut(|i| {
+            let (find, next, add, clip, cloud) = ctx.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::F),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::F3),
                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::N),
                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::B),
+                    i.consume_key(
+                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                        egui::Key::L,
+                    ),
                 )
             });
             // Ctrl+M as IDM; F2 as renaming in Explorer.
@@ -10558,6 +10849,8 @@ impl App {
                 chosen = Some((Cmd::AddUrl, None));
             } else if clip {
                 chosen = Some((Cmd::BatchClipboard, None));
+            } else if cloud {
+                chosen = Some((Cmd::CloudBrowser, None));
             }
         }
         // Delete removes the selected downloads, Shift+Delete with their files (both ask first);
@@ -11529,10 +11822,9 @@ impl App {
     /// Can this download be fetched again from the start? A file download that isn't running
     /// (torrents re-check their data instead; a video's file is yt-dlp's to replace).
     fn can_redownload(&self, id: u64) -> bool {
-        self.items
-            .iter()
-            .find(|i| i.id == id)
-            .is_some_and(|i| i.live.is_none() && i.torrent.is_none() && i.video.is_none())
+        self.items.iter().find(|i| i.id == id).is_some_and(|i| {
+            !i.is_upload() && i.live.is_none() && i.torrent.is_none() && i.video.is_none()
+        })
     }
 
     /// Download again from the start: the partial state goes; a finished file is replaced when
@@ -12432,9 +12724,18 @@ impl App {
         {
             self.resume_snooze();
         }
+        self.show_cloud_browser(ctx);
+        let mut renamed_cloud = Vec::new();
         if let Some(d) = &mut self.options {
             d.snoozed_until = self.snooze.until(unix_now());
-            match d.show(ctx, &self.downloads) {
+            let outcome = d.show(ctx, &self.downloads, &self.rt);
+            renamed_cloud = std::mem::take(&mut d.cloud.renamed);
+            if std::mem::take(&mut d.cloud.changed)
+                && let Some(browser) = self.cloud_browser.as_mut()
+            {
+                browser.re_detect();
+            }
+            match outcome {
                 Outcome::Open => {}
                 Outcome::Closed => {
                     // Cancel: categories the dialog added, changed or restored are undone, and
@@ -12453,6 +12754,17 @@ impl App {
             }
             if self.options.is_none() && std::mem::take(&mut self.options_restore_main) {
                 self.show_window(ctx);
+            }
+        }
+        for (config, old, new) in renamed_cloud {
+            for transfer in self.items.iter_mut().filter_map(|item| item.cloud.as_mut()) {
+                if transfer.config == config && transfer.source.remote == old {
+                    transfer.source.remote.clone_from(&new);
+                    self.dirty = true;
+                }
+            }
+            if let Some(browser) = self.cloud_browser.as_mut() {
+                browser.re_detect();
             }
         }
         if let Some(mut s) = self.scheduler.take() {
@@ -13233,6 +13545,10 @@ impl App {
             .filter_map(|i| match i.live.as_ref().map(|l| &l.dl) {
                 Some(model::Job::File(d)) => {
                     d.cancel();
+                    Some(i.id)
+                }
+                Some(model::Job::CloudUpload(job)) => {
+                    job.cancel();
                     Some(i.id)
                 }
                 _ => None,
