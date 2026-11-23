@@ -526,8 +526,6 @@ pub struct Item {
     /// (or its one file, once known).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cloud: Option<crate::cloud::Transfer>,
     /// Safe deferred main name chosen in the progress window: applied in place once the
     /// download reaches `Status::Complete`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -656,7 +654,6 @@ pub enum Job {
     Torrent(crate::torrents::Run),
     /// A torrent through a debrid account, then its files over HTTP (#44).
     Remote(odm_debrid::torrents::RemoteTorrent),
-    CloudUpload(crate::cloud::UploadJob),
 }
 
 /// A torrent sent to a debrid account (#44).
@@ -830,7 +827,6 @@ impl Job {
             Job::File(d) => d.snapshot(),
             Job::Torrent(t) => t.snapshot(),
             Job::Remote(r) => r.snapshot(),
-            Job::CloudUpload(job) => job.snapshot(),
             Job::Video { job, url } => tool_snapshot(job.progress(), url),
             Job::Gallery { job, url } => tool_snapshot(job.progress(), url),
         }
@@ -843,7 +839,6 @@ impl Job {
             Job::Gallery { job, .. } => job.stop(),
             Job::Torrent(t) => t.cancel(),
             Job::Remote(r) => r.cancel(),
-            Job::CloudUpload(job) => job.cancel(),
         }
     }
 
@@ -868,7 +863,6 @@ impl Job {
             Job::Remote(r) => r.set_speed_limit(rate),
             Job::Video { job, .. } => job.set_speed_limit(rate),
             Job::Gallery { job, .. } => job.set_speed_limit(rate),
-            Job::CloudUpload(_) => {}
         }
     }
 
@@ -879,7 +873,6 @@ impl Job {
             Job::Video { job, .. } => job.speed_limit(),
             Job::Gallery { job, .. } => job.speed_limit(),
             Job::Remote(r) => r.speed_limit(),
-            Job::CloudUpload(_) => None,
         }
     }
 }
@@ -1234,7 +1227,6 @@ impl Item {
             server: None,
             direct: false,
             remote: None,
-            cloud: None,
             rename_on_complete: None,
             preexisting_folder: false,
             moved_away: false,
@@ -1547,16 +1539,7 @@ impl Item {
             .filter(|value| crate::freshlink::web_address(value))
     }
 
-    pub fn is_upload(&self) -> bool {
-        self.cloud
-            .as_ref()
-            .is_some_and(|c| c.upload_source().is_some())
-    }
-
     pub fn supports_link_refresh(&self) -> bool {
-        if self.cloud.is_some() {
-            return false;
-        }
         matches!(self.url.scheme(), "http" | "https")
             && self.video.is_none()
             && self.gallery.is_none()
@@ -1723,9 +1706,6 @@ impl Item {
     }
 
     pub fn status_text(&self) -> String {
-        if self.is_upload() && self.status == Status::Complete {
-            return crate::i18n::t("Uploaded").into();
-        }
         if self.waits_for_address {
             return crate::i18n::t("Waiting for a new download link").into();
         }

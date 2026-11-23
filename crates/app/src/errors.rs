@@ -11,7 +11,6 @@ use crate::i18n::{fmt, ltr, t};
 pub fn describe(e: &Error) -> String {
     match e {
         Error::Mega(message) => format!("MEGA: {message}"),
-        Error::Cloud(message) => fmt(t("Cloud transfer failed: {detail}"), &[("detail", &ltr(message))]),
         Error::Http(h) => http(h),
         Error::Status(s) => fmt(
             t("the server answered {status}"),

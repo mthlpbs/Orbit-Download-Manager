@@ -110,7 +110,9 @@ jobs:
       # Keep the English source-text catalog in sync with the code.
       - name: English catalog matches the code
         if: matrix.os == 'windows-latest' && !matrix.target
-        run: python tools/i18n/extract.py --check
+        run: |
+          python tools/i18n/extract.py
+          git diff --exit-code -- i18n/en.tsv
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets ${{ env.TARGET_ARGS }} -- -D warnings

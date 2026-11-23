@@ -250,26 +250,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(crate::installed(dir.path()), Some(mine.clone()));
-        // FFmpeg expands Windows' short paths so yt-dlp can open the selected program.
-        let ffmpeg = crate::ffmpeg::installed(dir.path()).unwrap();
-        let same_program = |program: &Installed| {
-            assert_eq!(program.version, mine.version);
-            assert_eq!(
-                program.exe.canonicalize().unwrap(),
-                mine.exe.canonicalize().unwrap()
-            );
-        };
-        same_program(&ffmpeg);
+        assert_eq!(crate::ffmpeg::installed(dir.path()), Some(mine.clone()));
         assert_eq!(crate::gallery::installed(dir.path()), Some(mine.clone()));
         let net = odm_engine::Options::default();
         assert_eq!(
             crate::install_latest(dir.path(), &net, None).await.unwrap(),
             mine
         );
-        same_program(
-            &crate::ffmpeg::install_latest(dir.path(), &net, None)
+        assert_eq!(
+            crate::ffmpeg::install_latest(dir.path(), &net, None)
                 .await
                 .unwrap(),
+            mine
         );
         assert_eq!(
             crate::gallery::install_latest(dir.path(), &net, None)

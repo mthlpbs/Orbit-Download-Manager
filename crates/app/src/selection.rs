@@ -335,7 +335,8 @@ mod tests {
     #[test]
     fn closing_the_list_clears_selected_rows_and_in_progress_selection() {
         let mut selection = Selection::default();
-        selection.set_many(&[ROWS[1], ROWS[2]]);
+        selection.apply(Pick::All, &ROWS);
+        assert_eq!(selection.ids(), &ROWS);
         selection.apply(
             Pick::Rows {
                 rows: vec![3],

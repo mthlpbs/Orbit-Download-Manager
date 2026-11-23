@@ -20,7 +20,6 @@ GNU GPL, version 3 or later. Original contributors and third-party credits are r
 - Browser integration for Chrome, Edge, Brave, Opera, Vivaldi and Firefox.
 - Video and gallery downloads using verified yt-dlp, ffmpeg and gallery-dl helpers.
 - Public MEGA file and folder downloads, with decryption, integrity checks and proxy support.
-- [Cloud storage through rclone](docs/cloud-storage.md), with browsing, queued downloads and uploads.
 - Torrents and magnet links, RSS feeds and checksum verification.
 - Themes, an English interface, portable mode, command line and MCP support.
 
@@ -49,8 +48,6 @@ yet. See [browser integration](docs/browser-integration.md).
 
 Use **Tasks → Add download → URL** and paste the complete public link, including the
 `#` decryption key. Public folders open in Link grabber so you can select their files.
-With the extension installed, click a share, right-click it and choose **Download with Orbit**,
-or use the page and selected-links menus to collect shares found in visible text.
 Classic `#!` and `#F!` links are supported too. Account-only and password-protected links
 require a public share link first.
 
