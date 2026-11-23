@@ -260,6 +260,8 @@
 #. text in remote.rs
 #. remote control page (on a phone): button: add the download
 	Add	Add
+#. text in the Cloud Browser window
+	Add a cloud remote to browse its files	Add a cloud remote to browse its files
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Add a download (Add URL)	Add a download (Add URL)
 #. message or event log entry in the main window
@@ -276,6 +278,8 @@
 	Add browser	Add browser
 #. text in categories.rs
 	Add category	Add category
+#. text in the Cloud Browser window
+	Add cloud	Add cloud
 #. text in the tray icon's menu
 #. tray submenu containing ways to add a download
 	Add download	Add download
@@ -287,6 +291,8 @@
 #. text in playlistdlg.rs
 #. title of the question asked before a playlist adds many downloads
 	Add many downloads	Add many downloads
+#. text in the Cloud page in Options
+	Add new cloud	Add new cloud
 #. message or event log entry in the main window
 #. link in the empty download list: opens Add URL
 	Add new download	Add new download
@@ -356,6 +362,8 @@
 #. window title in the Options window
 #. window title: the addresses whose downloads stay with the browser
 	Addresses left to the browser	Addresses left to the browser
+#. text in the Cloud page in Options
+	Advanced	Advanced
 #. button in the Options window
 #. the trailing ... means it opens a window: keep it
 	Advanced / Socks...	Advanced / Socks...
@@ -462,6 +470,8 @@
 	Any (the system chooses)	Any (the system chooses)
 #. button in helpers.rs
 	Apply configuration	Apply configuration
+#. text in the Cloud page in Options
+	Apply path	Apply path
 #. text in the Scheduler window
 	April	April
 #. window title in extracting archives (a download's log, the Archive password window); text in extracting archives (a download's log, the Archive password window); text in the Link grabber window
@@ -535,6 +545,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Austria	Austria
+#. text in the Cloud page in Options
+	Auto-detect	Auto-detect
 #. checkbox in the Options window; text in the Options window
 #. checkbox: the User-Agent is the default browser's, which ODM finds itself
 	Automatic	Automatic
@@ -549,6 +561,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Azerbaijan	Azerbaijan
+#. text in the Cloud Browser window
+	Back	Back
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Bahamas	Bahamas
@@ -632,6 +646,8 @@
 	Browser name	Browser name
 #. page title in the Options window
 	Browser/System Integration	Browser/System Integration
+#. text in the Cloud page in Options
+	Browse…	Browse…
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Brunei	Brunei
@@ -671,7 +687,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Canada	Canada
-#. button in the Batch download window; button in categories.rs; text in the Checksum window; button in a dialog box; button in extracting archives (a download's log, the Archive password window); button in the Find window; button in freshlink.rs; text in freshlink.rs; button in gallerydlg.rs; text in the Link grabber window; text in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in helpers.rs; button in the Options window; button in a download's progress window; text in remote.rs; button in the Scheduler window; button in the Add torrent window; button in the Download video window
+#. button in the Batch download window; button in categories.rs; text in the Checksum window; text in the Cloud Browser window; text in the Cloud page in Options; button in a dialog box; button in extracting archives (a download's log, the Archive password window); button in the Find window; button in freshlink.rs; text in freshlink.rs; button in gallerydlg.rs; text in the Link grabber window; text in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in helpers.rs; button in the Options window; button in a download's progress window; text in remote.rs; button in the Scheduler window; button in the Add torrent window; button in the Download video window
 #. button: stop downloading the update
 	Cancel	Cancel
 #. window title in a dialog box
@@ -735,7 +751,7 @@
 #. text in rssdlg.rs
 #. RSS feeds window, at the bottom: "Check feeds every [30] minutes"
 	Check feeds every	Check feeds every
-#. window title in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+#. text in the Cloud page in Options; window title in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Check for updates	Check for updates
 #. checkbox in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. check box in the update window: look for a new version every time ODM starts
@@ -795,12 +811,30 @@
 #. text in remote.rs
 #. remote control page (on a phone): what the ".torrent file" button does (screen readers)
 	Choose a .torrent file	Choose a .torrent file
+#. text in the Cloud page in Options
+	Choose a cloud provider	Choose a cloud provider
+#. text in the Cloud Browser window
+	Choose a download folder	Choose a download folder
 #. text in the Download video window
 	Choose a video or audio format.	Choose a video or audio format.
 #. text in the Download video window
 	Choose a yt-dlp executable in yt-dlp settings.	Choose a yt-dlp executable in yt-dlp settings.
 #. text in the Options window
 	Choose an executable	Choose an executable
+#. text in the Cloud Browser window
+	Choose files to upload	Choose files to upload
+#. text in the Cloud Browser window
+	Choose files…	Choose files…
+#. text in the Cloud Browser window
+	Choose folders to upload	Choose folders to upload
+#. text in the Cloud Browser window
+	Choose folders…	Choose folders…
+#. text in the Cloud page in Options
+	Choose path	Choose path
+#. text in the Cloud page in Options
+	Choose rclone configuration file	Choose rclone configuration file
+#. text in the Cloud page in Options
+	Choose rclone executable	Choose rclone executable
 #. text in the Options window
 #. Options → Sites Logins → Cookies for video sites: the title of the window, and the tooltip of the button, that pick a browser profile's folder
 	Choose the profile's folder	Choose the profile's folder
@@ -834,7 +868,7 @@
 	Clipboard	Clipboard
 #. text in the Options window
 	Clock:	Clock:
-#. text in the Checksum window; text in the main window (menus, toolbar, Categories pane); button in crashui.rs; button in a dialog box; button in extension.rs; button in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in helpers.rs; button in the download list; button in the Options window; button in rssdlg.rs; button in torrentfiles.rs; button in the Download video window; text in standard windows
+#. text in the Checksum window; text in the main window (menus, toolbar, Categories pane); text in the Cloud Browser window; button in crashui.rs; button in a dialog box; button in extension.rs; button in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in helpers.rs; button in the download list; button in the Options window; button in rssdlg.rs; button in torrentfiles.rs; button in the Download video window; text in standard windows
 #. both verbs: Verify = check the file now; Close = close the window
 #. tooltip of the × that closes the Categories pane
 #. verb: closes this window
@@ -844,6 +878,14 @@
 	Close	Close
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Close a menu or dialog	Close a menu or dialog
+#. text in the Options window
+	Cloud	Cloud
+#. text in the Cloud Browser window
+	Cloud Browser	Cloud Browser
+#. text in the Cloud page in Options
+	Cloud storage	Cloud storage
+#. text in errors.rs
+	Cloud transfer failed: {detail}	Cloud transfer failed: {detail}
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Cocos (Keeling) Islands	Cocos (Keeling) Islands
@@ -902,12 +944,16 @@
 #. text in the Options window
 #. tab title: connection settings
 	Connection	Connection
+#. text in the Cloud page in Options
+	Connection successful	Connection successful
 #. text in a download's progress window
 	Connections	Connections
 #. page title in the Options window
 	Connections and Limits	Connections and Limits
 #. text in the Options window
 	Connections:	Connections:
+#. text in the Cloud page in Options
+	Continue	Continue
 #. button in freshlink.rs
 	Continue with new download	Continue with new download
 #. text in countries.rs
@@ -940,6 +986,8 @@
 	Copy link	Copy link
 #. button in the Options window
 	Copy path	Copy path
+#. text in the Cloud Browser window
+	Copy public link	Copy public link
 #. button in crashui.rs
 #. crash report window button: copy the report's text
 	Copy report	Copy report
@@ -965,7 +1013,7 @@
 #. in a download's log: {name} is the archive's file name, {why} the reason
 #. {name} = a file name (keep the braces as they are)
 	Couldn't extract {name}: {why}	Couldn't extract {name}: {why}
-#. window title in a dialog box
+#. text in the Cloud Browser window; window title in a dialog box
 	Create folder	Create folder
 #. text in countries.rs
 #. a country's name (where a download's server is)
@@ -1020,7 +1068,9 @@
 	Default max. conn. number	Default max. conn. number
 #. text in videolookup.rs
 	Default quality	Default quality
-#. text in the main window's messages (deleting downloads' files); button in a dialog box; button in the Options window; button in rssdlg.rs
+#. text in the Cloud page in Options
+	Default rclone configuration	Default rclone configuration
+#. text in the Cloud Browser window; text in the Cloud page in Options; text in the main window's messages (deleting downloads' files); button in a dialog box; button in the Options window; button in rssdlg.rs
 #. button: deletes the category
 #. verb: delete the item
 	Delete	Delete
@@ -1029,8 +1079,12 @@
 	Delete archives after extracting	Delete archives after extracting
 #. window title in a dialog box
 	Delete category	Delete category
+#. text in the Cloud Browser window
+	Delete permanently	Delete permanently
 #. message or event log entry in the main window; text in the Scheduler window
 	Delete queue	Delete queue
+#. text in the Cloud page in Options
+	Delete remote	Delete remote
 #. text in a dialog box
 #. {category} = a category name such as "Music" (keep the braces as they are)
 	Delete the category "{category}"? Its files stay where they are.	Delete the category "{category}"? Its files stay where they are.
@@ -1115,7 +1169,7 @@
 #. button in the Options window
 #. button (short): move the account down the list
 	Down	Down
-#. button in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+#. text in the Cloud Browser window; button in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Download	Download
 #. message or event log entry in the main window
 #. {name} = a file name (keep the braces as they are)
@@ -1125,6 +1179,8 @@
 	Download a gallery	Download a gallery
 #. text in helpers.rs
 	Download and install	Download and install
+#. text in the Cloud page in Options
+	Download automatically	Download automatically
 #. window title in a dialog box; text in a dialog box; text in the Options window
 	Download complete	Download complete
 #. text in the Options window
@@ -1214,6 +1270,8 @@
 #. Video helpers: ODM's own yt-dlp is being downloaded
 #. the trailing ... means it is still going on: keep it
 	Downloading ODM's own copy...	Downloading ODM's own copy...
+#. text in the Cloud page in Options
+	Downloading rclone…	Downloading rclone…
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. Check for updates, while Update now downloads; {percent} like "42%"
 	Downloading the update... {percent}	Downloading the update... {percent}
@@ -1271,7 +1329,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Ecuador	Ecuador
-#. button in the Options window
+#. text in the Cloud page in Options; button in the Options window
 #. verb: edit the item
 	Edit	Edit
 #. button in helpers.rs
@@ -1315,6 +1373,8 @@
 #. text in gallerydlg.rs
 #. in Download a gallery, after the "Files at most" box
 	Empty: all of them. On most sites the newest come first.	Empty: all of them. On most sites the newest come first.
+#. text in the Cloud page in Options
+	Enabled	Enabled
 #. text in crashui.rs
 #. crash report window button: end the frozen ODM and start it again
 	End and restart ODM	End and restart ODM
@@ -1331,6 +1391,8 @@
 	Enter new address to download	Enter new address to download
 #. window title in the Scheduler window
 	Enter queue name	Enter queue name
+#. text in the Cloud page in Options
+	Environment remote	Environment remote
 #. text in rssdlg.rs
 #. RSS feeds window, Download rules: which episodes to take (season x episode)
 	Episodes:	Episodes:
@@ -1496,6 +1558,8 @@
 #. File Properties button that opens the selected torrent's file list
 #. the trailing ... means it opens a window: keep it
 	Files...	Files...
+#. text in the Cloud Browser window
+	Filter files	Filter files
 #. button in the Find window
 #. verb: button that starts the search
 	Find	Find
@@ -1531,6 +1595,8 @@
 	First day of the week:	First day of the week:
 #. text in the Batch download window
 	First file:	First file:
+#. text in the Cloud Browser window
+	Folder	Folder
 #. text in categories.rs
 	Folder:	Folder:
 #. text in finish.rs
@@ -1542,6 +1608,8 @@
 #. text in finish.rs
 #. Snooze menu of the Download complete window: show no Download complete window for this long
 	For 8 hours	For 8 hours
+#. message or event log entry in the main window
+	for cloud upload	for cloud upload
 #. text in the Batch download window
 #. {address} = an example web address with a * in the file name
 	For example:  {address}	For example:  {address}
@@ -1562,6 +1630,8 @@
 	Format	Format
 #. text in the Download video window
 	Format code	Format code
+#. text in the Cloud Browser window
+	Forward	Forward
 #. text in the Scheduler window
 #. Friday, as short as a calendar's column head (two letters in English)
 	Fr	Fr
@@ -1603,6 +1673,8 @@
 #. option (radio button) in the Options window
 #. Options → Sites Logins → Cookies for video sites: read the cookies of the browser chosen in the list after it
 	From browser:	From browser:
+#. message or event log entry in the main window
+	from Cloud Browser	from Cloud Browser
 #. text in the Batch download window
 #. why Batch download's OK is greyed
 	From must come before To	From must come before To
@@ -1831,6 +1903,8 @@
 #. link (opens a web page) in extension.rs
 #. link in the browser extension's window: the tutorial that adds it without the browser's store
 	Install it by hand	Install it by hand
+#. text in the Cloud page in Options
+	Install or update rclone	Install or update rclone
 #. text in the Options window
 	Install the Orbit extension in the added browser.	Install the Orbit extension in the added browser.
 #. text in extracting archives (a download's log, the Archive password window)
@@ -1997,6 +2071,8 @@
 #. button: not now (download the update later)
 #. button: add it now, start downloading later
 	Later	Later
+#. text in the Cloud page in Options
+	Latest rclone release	Latest rclone release
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Latvia	Latvia
@@ -2072,6 +2148,10 @@
 #. text in playlistdlg.rs
 #. button in Download video for a channel: list its next videos
 	Load more	Load more
+#. text in the Cloud Browser window
+	Loading files…	Loading files…
+#. text in the Cloud Browser window
+	Loading remotes…	Loading remotes…
 #. text in the Add torrent window
 #. where a magnet's peers came from: computers on your own network; {peers} = "3 peers"
 	Local network: {peers}	Local network: {peers}
@@ -2196,6 +2276,8 @@
 	medium	medium
 #. group box title in the Options window
 	MEGA download cache	MEGA download cache
+#. message or event log entry in the main window
+	MEGA folder	MEGA folder
 #. text in the Options window
 #. \\n starts a new line: break lines where they fit the translation
 	MEGA keeps partial files and resume data here until\nverification. Regular downloads keep their partial files\nbeside the destination file.	MEGA keeps partial files and resume data here until\nverification. Regular downloads keep their partial files\nbeside the destination file.
@@ -2231,6 +2313,8 @@
 #. text in the Scheduler window
 #. Monday, as short as a calendar's column head (two letters in English)
 	Mo	Mo
+#. text in the Cloud Browser window
+	Modified	Modified
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Moldova	Moldova
@@ -2314,7 +2398,7 @@
 	Myanmar	Myanmar
 #. text in a download's progress window
 	N.	N.
-#. text in the Link grabber window; text in the Add torrent window
+#. text in the Cloud Browser window; text in the Link grabber window; text in the Add torrent window
 #. column title: file name
 	Name	Name
 #. text in categories.rs; text in the Link grabber window; text in rssdlg.rs
@@ -2367,6 +2451,10 @@
 	New download link needed	New download link needed
 #. text in the Options window
 	New exception	New exception
+#. text in the Cloud Browser window
+	New folder	New folder
+#. text in the Cloud Browser window
+	New folder name	New folder name
 #. text in the Options window
 	New login	New login
 #. text in rssdlg.rs
@@ -2425,6 +2513,8 @@
 #. message or event log entry in the main window
 #. title in the empty download list when there are no downloads at all
 	No downloads yet	No downloads yet
+#. text in the Cloud Browser window
+	No files in the selection	No files in the selection
 #. text in a dialog box
 	No folders yet	No folders yet
 #. text in a dialog box
@@ -2437,6 +2527,8 @@
 	No mail app opened.	No mail app opened.
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	No mail app: the message is copied, paste it in your mail.	No mail app: the message is copied, paste it in your mail.
+#. text in the Cloud Browser window
+	No matching files	No matching files
 #. text in errors.rs
 	no peer sent the torrent's file list in time	no peer sent the torrent's file list in time
 #. text in the Add torrent window
@@ -2642,7 +2734,11 @@
 #. title of the message when a downloaded file can't be opened
 #. verb: opens the file
 	Open	Open
-#. button in crashui.rs; button in a dialog box; text in a dialog box; button in torrentfiles.rs
+#. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+	Open Cloud Browser	Open Cloud Browser
+#. text in the main window (menus, toolbar, Categories pane)
+	Open Cloud Browser (Ctrl+Shift+L)	Open Cloud Browser (Ctrl+Shift+L)
+#. text in the Cloud page in Options; button in crashui.rs; button in a dialog box; text in a dialog box; button in torrentfiles.rs
 #. crash report window button: show the report's file in its folder
 #. title of the message when the folder of a downloaded file can't be shown
 #. button that opens the torrent's containing folder in the file manager
@@ -2813,6 +2909,8 @@
 	Peers were found, but none answered yet. A firewall or a VPN may be blocking the connections.	Peers were found, but none answered yet. A firewall or a VPN may be blocking the connections.
 #. option (radio button) in the Scheduler window
 	Periodic synchronization	Periodic synchronization
+#. text in the Cloud Browser window
+	Permanently delete the selected files and folders from this remote?	Permanently delete the selected files and folders from this remote?
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Peru	Peru
@@ -2876,6 +2974,8 @@
 #. text in the download list (sizes, speeds, status)
 #. category name: programs and installers (exe, msi)
 	Programs	Programs
+#. text in the Cloud Browser window
+	Properties	Properties
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Properties of the selected download	Properties of the selected download
 #. text in a download's progress window
@@ -2918,6 +3018,12 @@
 #. item in the Categories tree in the main window; text in the Scheduler window
 #. plural noun: the download queues
 	Queues	Queues
+#. text in the Cloud page in Options
+	rclone configuration file	rclone configuration file
+#. text in the Cloud page in Options
+	rclone rejected the answer	rclone rejected the answer
+#. text in the Cloud page in Options
+	Re-detect	Re-detect
 #. text in the Options window
 #. Options → Sites Logins → Cookies for video sites: a note under the choices
 	Read on this computer only, and sent only to the video's site.	Read on this computer only, and sent only to the video's site.
@@ -2936,6 +3042,8 @@
 	Reading {file}...	Reading {file}...
 #. text in helpers.rs
 	Reads a page and lists every quality the site offers, up to 4K, from YouTube, Vimeo and over a thousand other sites.	Reads a page and lists every quality the site offers, up to 4K, from YouTube, Vimeo and over a thousand other sites.
+#. text in the Cloud page in Options
+	Ready	Ready
 #. text in helpers.rs
 #. the helpers are downloaded, checked and ready; {list} = names and versions, e.g. "yt-dlp 2026.10.26, ffmpeg 9.0"
 	Ready: {list}	Ready: {list}
@@ -2958,9 +3066,11 @@
 	Redownload	Redownload
 #. text in a download's Properties window
 	Referer:	Referer:
-#. button in rssdlg.rs
+#. text in the Cloud Browser window; button in rssdlg.rs
 #. RSS feeds window: fetch the selected feed again now
 	Refresh	Refresh
+#. text in the Cloud Browser window
+	Refresh remotes	Refresh remotes
 #. text in the Link grabber window
 #. Link grabber, a link's status: the remedy from the failure's sentence, for a download link that expired. The sentence is the cell's hover tip
 	Refresh the address	Refresh the address
@@ -2984,6 +3094,10 @@
 #. text in the Options window
 #. Options page title: control ODM from a phone or another computer on the local network
 	Remote control	Remote control
+#. text in the Cloud page in Options
+	Remote name	Remote name
+#. text in the Cloud Browser window
+	Remotes	Remotes
 #. button in the Options window; text in remote.rs; button in rssdlg.rs
 #. verb: remove the item
 #. remote control page (on a phone): button: remove a download from the list
@@ -2996,18 +3110,24 @@
 #. text in a dialog box
 #. choice in Delete category: its downloads leave the list (not their files; running ones move to General)
 	Remove its downloads from the list (running ones move to General)	Remove its downloads from the list (running ones move to General)
+#. text in the Cloud page in Options
+	Remove this remote from the rclone configuration?	Remove this remote from the rclone configuration?
 #. text in remote.rs
 #. remote control page (on a phone): question before removing a download; {name} its file name
 #. {name} = a file name (keep the braces as they are)
 	Remove {name} from the list?	Remove {name} from the list?
-#. text in torrent_rename.rs
+#. text in the Cloud Browser window; text in the Cloud page in Options; text in torrent_rename.rs
 #. noun: label before the new file or folder name in Add torrent
 	Rename	Rename
+#. text in the Cloud page in Options
+	Rename cloud remote	Rename cloud remote
 #. text in the Batch download window
 #. group box title: what the * in the address is replaced with (numbers or letters)
 	Replace asterisk to	Replace asterisk to
 #. text in freshlink.rs
 	Replacement link received	Replacement link received
+#. text in the Cloud page in Options
+	Reset to default	Reset to default
 #. text in crashui.rs
 #. crash report window button: start ODM again
 	Restart ODM	Restart ODM
@@ -3027,7 +3147,7 @@
 #. message or event log entry in the main window
 #. event log entry, past tense: the download resumed (just now)
 	Resumed	Resumed
-#. button in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+#. text in the Cloud Browser window; button in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. button: check for updates again
 	Retry	Retry
 #. text in a download's progress window
@@ -3097,6 +3217,8 @@
 	Save As	Save As
 #. message or event log entry in the main window
 	Save download list	Save download list
+#. text in the Cloud page in Options
+	Save remote	Save remote
 #. text in gallerydlg.rs; text in the Options window; text in the Add torrent window; text in the Download video window
 #. tab title: where downloads are saved
 	Save to	Save to
@@ -3125,11 +3247,13 @@
 #. noun: the tool that starts and stops queues on time
 #. noun: opens the Scheduler (the tool that starts queues on time)
 	Scheduler	Scheduler
+#. text in the Cloud page in Options
+	Search providers	Search providers
 #. text in the Batch download window
 	Second file:	Second file:
 #. text in the Download video window
 	Select a configuration file in yt-dlp settings.	Select a configuration file in yt-dlp settings.
-#. button in playlistdlg.rs; button in the Add torrent window; text in torrentfiles.rs
+#. text in the Cloud Browser window; button in playlistdlg.rs; button in the Add torrent window; text in torrentfiles.rs
 #. button in Download video for a playlist: tick every video
 	Select all	Select all
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
@@ -3345,7 +3469,7 @@
 	Sites send their best quality as separate video and audio, and ffmpeg joins them. On this system ODM uses yours: install ffmpeg with your package manager.	Sites send their best quality as separate video and audio, and ffmpeg joins them. On this system ODM uses yours: install ffmpeg with your package manager.
 #. text in helpers.rs
 	Sites send their best quality as separate video and audio. ffmpeg puts them together into one file that plays anywhere.	Sites send their best quality as separate video and audio. ffmpeg puts them together into one file that plays anywhere.
-#. text in the Link grabber window; text in a download's progress window; text in the Scheduler window; text in the Add torrent window
+#. text in the Cloud Browser window; text in the Link grabber window; text in a download's progress window; text in the Scheduler window; text in the Add torrent window
 #. column title: the file's size
 #. column title: file size
 	Size	Size
@@ -3594,6 +3718,8 @@
 #. button in the Options window
 #. the trailing ... means it opens a window: keep it
 	Test browser integration...	Test browser integration...
+#. text in the Cloud page in Options
+	Test connection	Test connection
 #. text in the Scheduler window
 #. Thursday, as short as a calendar's column head (two letters in English)
 	Th	Th
@@ -3660,6 +3786,8 @@
 #. text in a dialog box
 #. {n} = a number (keep the braces as they are)
 	The computer will shut down in {n} seconds.	The computer will shut down in {n} seconds.
+#. text in the Cloud page in Options
+	The configuration folder could not be opened	The configuration folder could not be opened
 #. text in errors.rs
 	the connection closed before the part was complete	the connection closed before the part was complete
 #. text in errors.rs
@@ -3952,6 +4080,8 @@
 #. message or event log entry in the main window
 #. tooltip on the disabled Rename box when the folder already holds files this download did not write
 	This folder holds files from outside this download	This folder holds files from outside this download
+#. text in the Cloud Browser window
+	This folder is empty	This folder is empty
 #. message or event log entry in the main window
 #. tooltip on the disabled Rename box when the folder holds another download or is a save/category folder
 	This folder is shared with another download or save folder	This folder is shared with another download or save folder
@@ -4153,6 +4283,8 @@
 	Tuvalu	Tuvalu
 #. text in helpers.rs
 	Two free helpers make it work. Get them now, and saving a video is one click away when you find one.	Two free helpers make it work. Get them now, and saving a video is one click away when you find one.
+#. text in the Cloud Browser window
+	Type	Type
 #. text in rssdlg.rs
 #. RSS feeds window: shown when there are no feeds yet
 	Type a feed's address above and click Add feed.	Type a feed's address above and click Add feed.
@@ -4223,9 +4355,11 @@
 #. text in finish.rs
 #. Snooze menu of the Download complete window: show no Download complete window until ODM is started again
 	Until ODM restarts	Until ODM restarts
-#. button in the Options window
+#. text in the Cloud Browser window; button in the Options window
 #. button (short): move the account up the list (accounts are asked in the list's order)
 	Up	Up
+#. text in the Cloud page in Options
+	Up to date	Up to date
 #. text in playlistdlg.rs
 #. a quality in Download video for a whole playlist: each video at this height or the nearest below; {height} is a number (1080)
 	Up to {height}p	Up to {height}p
@@ -4235,6 +4369,12 @@
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. {error} = an error message (keep the braces as they are)
 	Updates could not be checked: {error}	Updates could not be checked: {error}
+#. text in the Cloud Browser window
+	Upload	Upload
+#. text in the download list (sizes, speeds, status)
+	Uploaded	Uploaded
+#. text in the Cloud Browser window
+	Uploads	Uploads
 #. text in a dialog box
 	URL	URL
 #. text in countries.rs
@@ -4305,6 +4445,8 @@
 	Uses the cookies from the tab that opened this download. This overrides the browser and profile in yt-dlp settings.	Uses the cookies from the tab that opened this download. This overrides the browser and profile in yt-dlp settings.
 #. text in the Download video window
 	Uses the video title if left empty	Uses the video title if left empty
+#. text in the Cloud page in Options
+	Using a detected copy	Using a detected copy
 #. tooltip (why a control is greyed) in the Add torrent window
 #. why "Connect over uTP too" is greyed in Torrent settings: incoming connections are off
 	uTP uses the port for incoming connections: turn on Accept incoming connections	uTP uses the port for incoming connections: turn on Accept incoming connections
@@ -4405,6 +4547,8 @@
 	Waiting for a new address from the browser	Waiting for a new address from the browser
 #. text in the download list (sizes, speeds, status)
 	Waiting for a new download link	Waiting for a new download link
+#. text in the Cloud page in Options
+	Waiting for rclone or browser authorization…	Waiting for rclone or browser authorization…
 #. text in the Options window
 #. Options → Remote → Pair a device: how long the code stays valid; {time} = minutes:seconds ("9:58")
 #. {time} = a time of day (keep the braces as they are)
@@ -4472,6 +4616,8 @@
 #. text in rssdlg.rs
 #. RSS feeds window, Download rules: under the boxes; | separates alternatives, * and ? are wildcards, 1x2 is season 1 episode 2
 	Words: all of them; | between alternatives; * and ?. Episodes: 1x2;1x5-8;2x1-. Each episode once.	Words: all of them; | between alternatives; * and ?. Episodes: 1x2;1x5-8;2x1-. Each episode once.
+#. text in the Cloud Browser window; text in the Cloud page in Options
+	Working…	Working…
 #. group box title in the Options window
 	Write dates and times	Write dates and times
 #. text in remote.rs
@@ -4961,6 +5107,9 @@ extension	Download selected links with Orbit Download Manager	Download selected 
 #. the button over a video on a web page that downloads it; verb; short (it sits on the video)
 extension	Download video	Download video
 #. text in the browser extension
+#. command in the browser's right-click menu on a public MEGA share; keep the name Orbit as it is
+extension	Download with Orbit	Download with Orbit
+#. text in the browser extension
 #. command in the browser's right-click menu on a link, picture, video or sound; keep the name Orbit Download Manager as it is
 extension	Download with Orbit Download Manager	Download with Orbit Download Manager
 #. text in the browser extension
@@ -5216,6 +5365,9 @@ key	Ctrl+M / F2	Ctrl+M / F2
 key	Ctrl+N	Ctrl+N
 #. key name or combination in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. translate key names as the keyboard shows them (e.g. Strg for Ctrl)
+key	Ctrl+Shift+L	Ctrl+Shift+L
+#. key name or combination in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+#. translate key names as the keyboard shows them (e.g. Strg for Ctrl)
 key	Ctrl+Space	Ctrl+Space
 #. key name or combination in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. translate key names as the keyboard shows them (e.g. Strg for Ctrl)
@@ -5296,6 +5448,9 @@ menu	&Batch download...	&Batch download...
 #. View → Text: letters drawn the classic way, hinted to whole pixels (crisp, coarse on a dense screen)
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	&Classic	&Classic
+#. menu command in the main window
+#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
+menu	&Cloud	&Cloud
 #. menu command in standard windows
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	&Copy	&Copy
@@ -5762,6 +5917,8 @@ menu	WinUI	WinUI
 toolbar	Add Torrent	Add Torrent
 #. toolbar button in the main window
 toolbar	Add URL	Add URL
+#. toolbar button in the main window
+toolbar	Cloud	Cloud
 #. toolbar button in the main window
 #. verb: delete the selected downloads
 toolbar	Delete	Delete

@@ -6,11 +6,11 @@ use odm_tools::rclone::{Client, Entry, Error, Remote, RemotePath};
 use tokio::runtime::Handle;
 
 use super::{DownloadPick, Preferences, Task, transfer};
-use crate::i18n::t;
+use crate::i18n::{mark, t};
 use crate::model::Status;
 use crate::selection::{Pick, Selection};
 
-const TITLE: &str = "Cloud Browser";
+const TITLE: &str = mark("Cloud Browser");
 
 pub enum Action {
     Settings,
