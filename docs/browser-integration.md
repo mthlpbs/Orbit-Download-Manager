@@ -228,3 +228,11 @@ If ODM can't be reached at all (it was uninstalled, or the helper isn't register
 - [Tutorial: catch downloads from your browser →](guide-catch-browser-downloads.md)
 - [Change which file types ODM takes →](options.md)
 - [If the browser doesn't hand downloads over →](troubleshooting.md)
+
+## Public MEGA shares
+
+Orbit can capture modern and classic public file and folder links on the MEGA domains.
+Click a share normally, or choose **Download with Orbit** from its context menu. **Download all
+links** and **Download selected links** also find MEGA shares in visible page text. Keep the
+full link, including its decryption key after the #. Public folders open in Link grabber.
+Orbit resumes partial files when the transfer quota becomes available again.
