@@ -65,8 +65,6 @@ enum Sub {
 
 /// Options → Remote's page number (the tabs' numbers).
 const REMOTE_PAGE: usize = 11;
-pub const CLOUD_PAGE: usize = 12;
-const TAB_ORDER: [usize; 13] = [0, 1, 2, 3, 4, REMOTE_PAGE, CLOUD_PAGE, 5, 6, 7, 8, 9, 10];
 /// Test browser integration: from a check's line to the path under it (#818).
 const DETAIL_H: f32 = 18.0;
 
@@ -504,7 +502,6 @@ pub struct OptionsDialog {
     pub snoozed_until: Option<crate::finish::Until>,
     /// Resume now was clicked: the app ends the snooze (at once, not on OK).
     pub resume_snooze: bool,
-    pub cloud: crate::cloud::SettingsPane,
 }
 
 impl OptionsDialog {
@@ -527,10 +524,6 @@ impl OptionsDialog {
     pub fn on_page(mut self, page: usize) -> Self {
         self.page = page;
         self
-    }
-
-    pub fn open_cloud(&mut self) {
-        self.page = CLOUD_PAGE;
     }
 
     /// With the app's remote control (Remote: its state, devices and pairing).
@@ -611,17 +604,11 @@ impl OptionsDialog {
             ua_auto: settings.own_user_agent().is_none(),
             snoozed_until: None,
             resume_snooze: false,
-            cloud: Default::default(),
         }
     }
 
     /// `Done(settings)` on OK.
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        downloads: &std::path::Path,
-        rt: &tokio::runtime::Handle,
-    ) -> Outcome<Settings> {
+    pub fn show(&mut self, ctx: &egui::Context, downloads: &std::path::Path) -> Outcome<Settings> {
         let modal = self.sub.is_some() || self.cat_edit.is_some() || self.restore_ask.is_some();
         if modal || self.page != 0 {
             self.recording_hotkey = false;
@@ -635,8 +622,9 @@ impl OptionsDialog {
             LIGHT_BG(),
             |ui, o| {
                 // Ctrl+Tab through the pages in the tabs' order (Archives, 10, came last).
-                let at = TAB_ORDER.iter().position(|p| *p == self.page).unwrap_or(0);
-                let by_key = winui::tab_keys(ui, TAB_ORDER.len(), at).map(|i| TAB_ORDER[i]);
+                const ORDER: [usize; 12] = [0, 1, 2, 3, 4, 11, 5, 6, 7, 8, 9, 10];
+                let at = ORDER.iter().position(|p| *p == self.page).unwrap_or(0);
+                let by_key = winui::tab_keys(ui, ORDER.len(), at).map(|i| ORDER[i]);
                 if let Some(p) = tabs(ui, o, self.page).or(by_key) {
                     self.page = p;
                 }
@@ -652,16 +640,6 @@ impl OptionsDialog {
                     9 => self.regional(ui, o),
                     10 => self.archives(ui, o),
                     REMOTE_PAGE => self.remote_page(ui, o),
-                    CLOUD_PAGE => {
-                        let rect = r(o, 16.0, 55.0, 397.0, 408.0);
-                        let visuals = ctx.style_of(ctx.theme()).visuals.clone();
-                        ui.painter().rect_filled(rect, 0.0, visuals.panel_fill);
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
-                            ui.set_clip_rect(rect);
-                            ui.visuals_mut().clone_from(&visuals);
-                            self.cloud.show(ui, &mut self.s.cloud, rt);
-                        });
-                    }
                     8 => self.sounds(ui, o),
                     _ => self.regional(ui, o),
                 }
@@ -5058,7 +5036,7 @@ fn tab_row(
 fn tabs(ui: &mut Ui, o: Pos2, page: usize) -> Option<usize> {
     // (page, label, x0, x1, label x): the rows never move sideways, only swap front and back.
     // Remote (#141, ours) joins the first row, which is sized by its labels since.
-    const G: [(usize, &str, f32, f32, f32); 7] = [
+    const G: [(usize, &str, f32, f32, f32); 6] = [
         // i18n: tab title: general settings
         (0, crate::i18n::mark("General"), 8.0, 82.0, 26.0),
         // i18n: tab title
@@ -5077,7 +5055,6 @@ fn tabs(ui: &mut Ui, o: Pos2, page: usize) -> Option<usize> {
             419.0,
             390.0,
         ),
-        (CLOUD_PAGE, crate::i18n::mark("Cloud"), 380.0, 419.0, 390.0),
     ];
     // IDM's Dial Up / VPN tab is gone (D-021: no modem support; it did nothing); ours, Regional
     // (how dates and times are written), Accounts (#44, debrid services) and Archives (#37) share
@@ -5099,7 +5076,7 @@ fn tabs(ui: &mut Ui, o: Pos2, page: usize) -> Option<usize> {
     let p = ui.painter().clone();
     let border = winui::HEADER_LINE();
     let (g, pr) = (tab_row(&p, &G, false), tab_row(&p, &P, false));
-    let first_row = page < 5 || matches!(page, REMOTE_PAGE | CLOUD_PAGE);
+    let first_row = page < 5 || page == REMOTE_PAGE;
     let (front, back): (&[_], &[_]) = if first_row { (&g, &pr) } else { (&pr, &g) };
     let mut clicked = None;
     let mut tab = |ui: &mut Ui,
@@ -5140,7 +5117,8 @@ fn tabs(ui: &mut Ui, o: Pos2, page: usize) -> Option<usize> {
             winui::keep_keys(ui, &resp, true, false, false);
             if resp.has_focus() {
                 // Left / Right (mirrored in RTL), Home / End through the pages in order.
-                let at = TAB_ORDER.iter().position(|p| *p == i).unwrap_or(0) as isize;
+                const ORDER: [usize; 12] = [0, 1, 2, 3, 4, 11, 5, 6, 7, 8, 9, 10];
+                let at = ORDER.iter().position(|p| *p == i).unwrap_or(0) as isize;
                 let fwd = if winui::rtl() { -1 } else { 1 };
                 let to = if winui::take_key(ui, egui::Key::ArrowRight) {
                     Some(at + fwd)
@@ -5149,12 +5127,12 @@ fn tabs(ui: &mut Ui, o: Pos2, page: usize) -> Option<usize> {
                 } else if winui::take_key(ui, egui::Key::Home) {
                     Some(0)
                 } else if winui::take_key(ui, egui::Key::End) {
-                    Some(TAB_ORDER.len() as isize - 1)
+                    Some(ORDER.len() as isize - 1)
                 } else {
                     None
                 };
                 if let Some(to) = to {
-                    let next = TAB_ORDER[to.clamp(0, TAB_ORDER.len() as isize - 1) as usize];
+                    let next = ORDER[to.clamp(0, ORDER.len() as isize - 1) as usize];
                     clicked = Some(next);
                     // The keys stay on the strip: the new tab takes the focus.
                     ui.memory_mut(|m| m.request_focus(egui::Id::unique(("opt-tab", next))));

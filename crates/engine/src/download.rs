@@ -374,8 +374,6 @@ pub struct Request {
 pub enum Error {
     #[error("MEGA: {0}")]
     Mega(String),
-    #[error("Cloud transfer: {0}")]
-    Cloud(String),
     #[error("{}", describe_http(.0))]
     Http(Arc<reqwest::Error>),
     #[error("server answered {0}")]
@@ -1276,15 +1274,6 @@ pub struct Outcome {
 #[path = "mega_download.rs"]
 mod mega_download;
 
-/// A per-attempt HTTP endpoint and the resource that keeps it alive until the engine is done.
-pub struct LoopbackEndpoint<G> {
-    pub url: Url,
-    pub headers: HeaderMap,
-    pub guard: G,
-}
-
-const CLOUD_SCHEME: &str = "orbit-cloud";
-
 pub struct Download {
     shared: Arc<Shared>,
     cancel: CancellationToken,
@@ -1311,7 +1300,7 @@ impl Download {
                 if crate::ftp::is_ftp(&req.url) {
                     run_fresh_ftp(req, opts, sh, cancel).await
                 } else {
-                    run_fresh(req, opts, sh, cancel, kept, None).await
+                    run_fresh(req, opts, sh, cancel, kept).await
                 }
             };
             run(body, shared)
@@ -1335,15 +1324,7 @@ impl Download {
         let saved = ResumeState::load(&state_file).map_err(Error::BadState)?;
         Ok(Download::spawn(saved.url.clone(), move |shared, cancel| {
             run(
-                run_resume(
-                    saved,
-                    state_file,
-                    headers,
-                    opts,
-                    shared.clone(),
-                    cancel,
-                    None,
-                ),
+                run_resume(saved, state_file, headers, opts, shared.clone(), cancel),
                 shared,
             )
         }))
@@ -1385,7 +1366,7 @@ impl Download {
                 };
                 match found {
                     Found::State(Ok(saved)) => {
-                        run_resume(*saved, state_file, req.headers, opts, sh, cancel, None).await
+                        run_resume(*saved, state_file, req.headers, opts, sh, cancel).await
                     }
                     Found::State(Err(e)) => Err(Error::BadState(e)),
                     Found::Unavailable(dir) => Err(Error::DestinationUnavailable(dir)),
@@ -1399,108 +1380,9 @@ impl Download {
                         if crate::ftp::is_ftp(&req.url) {
                             run_fresh_ftp(req, opts, sh, cancel).await
                         } else {
-                            run_fresh(req, opts, sh, cancel, kept, None).await
+                            run_fresh(req, opts, sh, cancel, kept).await
                         }
                     }
-                }
-            };
-            run(body, shared)
-        })
-    }
-
-    /// Continue or start a cloud download using an authenticated loopback endpoint created
-    /// for this attempt. Only the stable cloud identity is written to the resume file.
-    pub fn managed_http<G, F, Fut>(
-        identity: Url,
-        dest: Destination,
-        state_file: PathBuf,
-        opts: Options,
-        shown: u64,
-        endpoint: F,
-    ) -> Download
-    where
-        G: Send + 'static,
-        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<LoopbackEndpoint<G>, Error>> + Send + 'static,
-    {
-        Download::spawn_showing(identity.clone(), shown, move |shared, cancel| {
-            let sh = shared.clone();
-            let body = async move {
-                if identity.scheme() != CLOUD_SCHEME {
-                    return Err(Error::Cloud("Invalid cloud transfer identity".into()));
-                }
-                after_clearing(dest.folder(), &cancel).await?;
-                after_settling(&dest, &cancel).await?;
-                let found = if matches!(dest, Destination::Free(_)) {
-                    Found::Nothing { folder: true }
-                } else {
-                    let path = state_file.clone();
-                    let work = tokio::task::spawn_blocking(move || Found::look(&path));
-                    tokio::select! {
-                        _ = cancel.cancelled() => return Err(Error::Cancelled),
-                        found = work => found.map_err(|_| Error::Cloud("Could not read cloud resume state".into()))?,
-                    }
-                };
-                let saved = match found {
-                    Found::State(Ok(saved)) if saved.url == identity => Some(saved),
-                    Found::State(Ok(_)) => {
-                        return Err(Error::BadState(
-                            "The partial file belongs to another download".into(),
-                        ));
-                    }
-                    Found::State(Err(error)) => return Err(Error::BadState(error)),
-                    Found::Unavailable(dir) => return Err(Error::DestinationUnavailable(dir)),
-                    Found::Nothing { folder } => {
-                        if folder {
-                            sh.view.lock().unwrap_or_else(|e| e.into_inner()).downloaded = 0;
-                        }
-                        None
-                    }
-                };
-                let LoopbackEndpoint {
-                    url,
-                    headers,
-                    guard: _guard,
-                } = endpoint(cancel.child_token()).await?;
-                if url.scheme() != "http"
-                    || url.host_str() != Some("127.0.0.1")
-                    || url.port().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                    || !headers
-                        .get(header::AUTHORIZATION)
-                        .is_some_and(HeaderValue::is_sensitive)
-                {
-                    return Err(Error::Cloud("Invalid cloud transfer endpoint".into()));
-                }
-                let opts = Options {
-                    proxy: Proxy::None,
-                    route: Default::default(),
-                    dns: Default::default(),
-                    hosts: Vec::new(),
-                    unlocker: None,
-                    browser_final: None,
-                    page: None,
-                    post: None,
-                    automatic_agent: false,
-                    agent_fallback: None,
-                    own_agent: None,
-                    ..opts
-                };
-                if let Some(saved) = saved {
-                    run_resume(*saved, state_file, headers, opts, sh, cancel, Some(url)).await
-                } else {
-                    run_fresh(
-                        Request { url, headers, dest },
-                        opts,
-                        sh,
-                        cancel,
-                        None,
-                        Some(identity),
-                    )
-                    .await
                 }
             };
             run(body, shared)
@@ -2322,7 +2204,6 @@ async fn run_fresh(
     shared: Arc<Shared>,
     cancel: CancellationToken,
     kept: Option<KeptAnswer>,
-    persisted_url: Option<Url>,
 ) -> Result<Outcome, Error> {
     let mut opts = opts;
     // The first request had to give up the browser's User-Agent (#372).
@@ -2408,7 +2289,6 @@ async fn run_fresh(
                 expects,
                 shared,
                 cancel,
-                follow: persisted_url.is_none(),
             };
             let (mut client0, mut first, as_odm) = ask.at(&mut opts, &target, &asked).await?;
             asked_as_odm = as_odm;
@@ -2448,12 +2328,7 @@ async fn run_fresh(
                     let head = Head::of(&resp);
                     (as_get, client0, (head, Body::Http(resp)), headers, ttfb)
                 }
-                Err(e)
-                    if persisted_url.is_none()
-                        && refused_as_a_program(&e)
-                        && unlocked.is_none()
-                        && opts.post.is_none() =>
-                {
+                Err(e) if refused_as_a_program(&e) && unlocked.is_none() && opts.post.is_none() => {
                     if asked_as_odm || asked_own {
                         (opts.user_agent, opts.automatic_agent) = given_agent;
                         (asked_as_odm, asked_own) = (false, false);
@@ -2604,8 +2479,8 @@ async fn run_fresh(
         planner.set_preempt_after(preempt_after);
         *shared.planner.lock().unwrap() = Some(planner);
         let mut saved = ResumeState::new(
-            persisted_url.clone().unwrap_or_else(|| req.url.clone()),
-            persisted_url.unwrap_or_else(|| final_url.clone()),
+            req.url.clone(),
+            final_url.clone(),
             dest.clone(),
             size,
             validators.clone(),
@@ -2913,13 +2788,7 @@ async fn run_resume(
     opts: Options,
     shared: Arc<Shared>,
     cancel: CancellationToken,
-    live_url: Option<Url>,
 ) -> Result<Outcome, Error> {
-    if (saved.url.scheme() == CLOUD_SCHEME) != live_url.is_some() {
-        return Err(Error::BadState(
-            "This transfer needs its cloud source".into(),
-        ));
-    }
     if crate::mega::is_mega(&saved.url) {
         return mega_download::resume(saved, state_file, opts, shared, cancel).await;
     }
@@ -2969,13 +2838,11 @@ async fn run_resume(
     // the original address. A service account or a POST still needs its original request first.
     let as_get = AsGet::default();
     let seen = shared.seen.get_or_init(Default::default).clone();
-    let source_url = live_url.as_ref().unwrap_or(&saved.url);
-    let final_url = live_url.as_ref().unwrap_or(&saved.final_url);
-    let client = client_with(&opts, source_url, &as_get, &seen, live_url.is_none())?;
+    let client = client(&opts, &saved.url, &as_get, &seen)?;
     // Only the browser-like connection got past the site's bot check (#668): it goes on with
     // it, at the address it had (ODM's own connection would be refused); its first connection
     // asks for its part before the others follow (`wait_for_ranges`).
-    let browser = match live_url.is_none() && saved.browser_like && crate::browserlike::AVAILABLE {
+    let browser = match saved.browser_like && crate::browserlike::AVAILABLE {
         true => Some(Arc::new(crate::browserlike::Browser::new(
             &opts,
             &saved.final_url,
@@ -3011,10 +2878,10 @@ async fn run_resume(
     // A POST download's target is asked with GET when its redirects turned it into one.
     let (url, final_get, refreshed_headers) = match refreshed {
         Some((url, h)) => (url.clone(), as_get.contains(&url), Some(h)),
-        None => (final_url.clone(), saved.final_get, None),
+        None => (saved.final_url.clone(), saved.final_get, None),
     };
     let origin = origin_of(
-        source_url,
+        &saved.url,
         &headers,
         &url,
         browser.is_some(),
@@ -3022,7 +2889,7 @@ async fn run_resume(
     );
     // Credentials stay with the host they were given for (the refresh's own way there scoped
     // them as it went).
-    headers = refreshed_headers.unwrap_or_else(|| scoped_headers(&headers, source_url, &url));
+    headers = refreshed_headers.unwrap_or_else(|| scoped_headers(&headers, &saved.url, &url));
     let post = post_for(&opts, final_get, &mut headers);
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -3495,12 +3362,7 @@ async fn save_state(
     let segments = ctx.shared.with_planner(|p| p.save());
     let validators = ctx.validators.lock().unwrap().clone();
     let target = ctx.target();
-    let final_url = if saved.url.scheme() == CLOUD_SCHEME {
-        saved.url.clone()
-    } else {
-        target.url
-    };
-    let final_get = ctx.opts.post.is_some() && target.post.is_none();
+    let (final_url, final_get) = (target.url, ctx.opts.post.is_some() && target.post.is_none());
     let meta_changed = validators != saved.validators
         || final_url != saved.final_url
         || final_get != saved.final_get;
@@ -3593,7 +3455,6 @@ struct FirstAsk<'a> {
     expects: bool,
     shared: &'a Shared,
     cancel: &'a CancellationToken,
-    follow: bool,
 }
 
 /// A first request's client, its answer (or why not) and whether it went as ODM (#372).
@@ -3613,7 +3474,7 @@ impl FirstAsk<'_> {
         headers: &HeaderMap,
     ) -> Result<FirstAnswer, Error> {
         let (shared, cancel, expects) = (self.shared, self.cancel, self.expects);
-        let client0 = client_with(opts, url, self.as_get, self.seen, self.follow)?;
+        let client0 = client(opts, url, self.as_get, self.seen)?;
         match first_get(&client0, url, headers, opts, expects, shared, cancel).await {
             Err(e) if agent_refused(&e) && opts.agent_fallback.is_some() => {
                 // #372: the rest of the download goes as ODM too.
