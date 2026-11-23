@@ -1,5 +1,5 @@
 # Windows x64, ARM64 and x86 installers and archives, plus browser extensions.
-# Tags publish releases to mthlpbs/Orbit-Download-Manager; manual runs keep artifacts.
+# Tags publish releases; manual runs keep artifacts or attach them to a specified draft.
 name: Release
 
 on:
@@ -11,6 +11,10 @@ on:
         description: Run focused video tests and package a Windows preview
         type: boolean
         default: false
+      draft_release:
+        description: Tag of an existing draft preview release for this exact commit
+        type: string
+        default: ""
 
 # Read-only for every job; a job that needs more says so in its own block (publish).
 permissions:
@@ -22,6 +26,7 @@ env:
 
 jobs:
   geo:
+    if: ${{ !inputs.draft_release }}
     # Where a download's server is (#140): this month's IP-to-country table (DB-IP's IP to Country
     # Lite, CC BY 4.0) for every build. A failed download keeps the committed one, with a warning.
     runs-on: ubuntu-latest
@@ -44,6 +49,9 @@ jobs:
     # (32-bit programs run there too, for the tests), ARM64 on its Windows on ARM.
     name: windows-${{ matrix.arch }}
     needs: geo
+    if: ${{ !cancelled() && (inputs.draft_release || needs.geo.result == 'success') }}
+    permissions:
+      contents: write # attach files to the specified draft
     # A cold build with its tests takes about 45 minutes; a stuck or long-queued runner (the ARM
     # ones) is cut off instead of holding the release for GitHub's 6 hours.
     timeout-minutes: 90
@@ -67,6 +75,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ !inputs.draft_release }}
         with:
           name: geo-data
           path: crates/geo/data
@@ -149,6 +158,7 @@ jobs:
           }
 
       - name: Code-signing certificate
+        if: ${{ !inputs.draft_release }}
         id: cert
         shell: pwsh
         env:
@@ -175,7 +185,7 @@ jobs:
       # Crash reports: the release's symbols (dump_syms reads each program's .pdb beside it; no
       # download includes the .pdb files themselves).
       - name: Symbols
-        if: ${{ !inputs.installer_preview }}
+        if: ${{ !inputs.installer_preview && !inputs.draft_release }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }} # downloads the build's helpers signed in (fetch_release.py)
@@ -186,13 +196,31 @@ jobs:
           python tools/installer/symbols.py windows-${{ matrix.arch }} $v target/dist @exes
           if ($LASTEXITCODE) { throw "symbols failed" }
 
+      - name: Attach Windows preview to draft release
+        if: inputs.draft_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORBIT_PREVIEW_TAG: ${{ inputs.draft_release }}
+          ORBIT_PREVIEW_ARCH: ${{ matrix.arch }}
+          ORBIT_PREVIEW_TARGET: ${{ matrix.target }}
+        run: |
+          $v = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          $exe = "target/dist/OrbitDownloadManager-$v-$env:ORBIT_PREVIEW_ARCH-app.exe"
+          Copy-Item "target/$env:ORBIT_PREVIEW_TARGET/release/orbitdownloadmanager.exe" $exe
+          $files = (Get-ChildItem target/dist -File -Filter "OrbitDownloadManager-*").FullName
+          ./tools/release/upload-preview.ps1 -Tag $env:ORBIT_PREVIEW_TAG -Commit $env:GITHUB_SHA -Group "windows-$env:ORBIT_PREVIEW_ARCH" -Files $files
+
       # x64's under the name it always had ("windows"), the others' with their processor.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !inputs.draft_release }}
         with:
           name: ${{ matrix.arch == 'x64' && 'windows' || format('windows-{0}', matrix.arch) }}
           path: target/dist/*
 
   extension:
+    permissions:
+      contents: write # attach files to the specified draft
     # Every browser's extension as its own download: Chrome, Edge, Brave, Opera and Vivaldi
     # (unzip, then load the folder unpacked) and Firefox (.xpi).
     runs-on: ubuntu-latest
@@ -224,12 +252,24 @@ jobs:
           New-Item -ItemType Directory -Force target/store | Out-Null
           Copy-Item target/extension/odm-chrome-store.zip "target/store/OrbitDownloadManager-$v-chrome-web-store.zip"
 
+      - name: Attach browser extensions to draft release
+        if: inputs.draft_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORBIT_PREVIEW_TAG: ${{ inputs.draft_release }}
+        run: |
+          $files = (Get-ChildItem target/dist -File).FullName
+          ./tools/release/upload-preview.ps1 -Tag $env:ORBIT_PREVIEW_TAG -Commit $env:GITHUB_SHA -Group extension -Files $files
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !inputs.draft_release }}
         with:
           name: chrome-web-store
           path: target/store/*
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !inputs.draft_release }}
         with:
           name: extension
           path: target/dist/*

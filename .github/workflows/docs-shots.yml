@@ -9,6 +9,11 @@ name: Docs screenshots
 
 on:
   workflow_dispatch:
+    inputs:
+      draft_release:
+        description: Tag of an existing draft for this commit, for Cloud screenshots
+        type: string
+        default: ""
   push:
     branches: ["docs-shots/**"]
 
@@ -17,6 +22,8 @@ permissions:
 
 jobs:
   shots:
+    permissions:
+      contents: write # attach screenshots to the specified draft
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -63,6 +70,7 @@ jobs:
 
       # The video's progress window: yt-dlp brings a lab server file in (pinned and checked).
       - name: yt-dlp
+        if: ${{ !inputs.draft_release }}
         run: |
           $ErrorActionPreference = "Stop"
           $url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe"
@@ -153,7 +161,25 @@ jobs:
           tools\lab\docs-shots.ps1 @common -OutDir "$out\light"
           tools\lab\docs-shots.ps1 @common -OutDir "$out\dark" -Dark
 
+      - name: Attach Cloud screenshots to draft release
+        if: inputs.draft_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORBIT_PREVIEW_TAG: ${{ inputs.draft_release }}
+        run: |
+          $files = foreach ($mode in "light", "dark") {
+            Get-ChildItem "$env:RUNNER_TEMP/shots/cloud/$mode" -File -Filter "*.png" | ForEach-Object {
+              $out = Join-Path $env:RUNNER_TEMP "$($_.BaseName)-$mode.png"
+              Copy-Item $_.FullName $out
+              $out
+            }
+          }
+          if ($files.Count -ne 4) { throw "Expected Cloud Browser and settings in light and dark mode" }
+          ./tools/release/upload-preview.ps1 -Tag $env:ORBIT_PREVIEW_TAG -Commit $env:GITHUB_SHA -Group screenshots -Files $files
+
       - name: Screenshots
+        if: ${{ !inputs.draft_release }}
         env:
           GALLIUM_DRIVER: llvmpipe
         run: |
@@ -202,7 +228,7 @@ jobs:
           Copy-Item -Recurse target\shots\raw "$out\help-raw"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: ${{ always() && !inputs.draft_release }}
         with:
           name: docs-shots
           path: ${{ runner.temp }}/shots
