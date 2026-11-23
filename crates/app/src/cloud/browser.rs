@@ -46,6 +46,7 @@ struct Listing {
 enum Work {
     Refresh,
     Link(url::Url),
+    Properties(Entry),
     Downloads(PathBuf, PathBuf, Vec<DownloadPick>),
 }
 
@@ -111,6 +112,7 @@ impl Browser {
             match result {
                 Ok(Work::Refresh) => self.refresh(rt, ctx),
                 Ok(Work::Link(url)) => crate::copy_text(ctx, url.into()),
+                Ok(Work::Properties(entry)) => self.prompt = Some(Prompt::Properties(entry)),
                 Ok(Work::Downloads(config, root, files)) => {
                     if files.is_empty() {
                         self.error = Some(t("No files in the selection").into());
@@ -681,6 +683,17 @@ impl Browser {
             }
             FileAction::Delete => {
                 self.prompt = Some(Prompt::Delete(selected));
+            }
+            FileAction::Properties if entry.is_dir => {
+                self.work = Some(Task::run(rt, ctx, move |cancel| async move {
+                    let mut entry = entry;
+                    let size = client.size(at, cancel).await?;
+                    entry.size = size
+                        .get("bytes")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(-1);
+                    Ok(Work::Properties(entry))
+                }));
             }
             FileAction::Properties => {
                 self.prompt = Some(Prompt::Properties(entry));
