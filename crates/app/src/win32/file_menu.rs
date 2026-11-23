@@ -286,7 +286,7 @@ impl Popup {
             }
             let thread = GetCurrentThreadId();
             let attached = AttachThreadInput(thread, request.caller, 1) != 0;
-            SetWindowLongPtrW(self.window.0, GWLP_HWNDPARENT, owner.0 as isize);
+            SetWindowLongPtrW(self.window.0, GWLP_HWNDPARENT, owner.0 as _);
             ShowWindow(self.window.0, SW_SHOWNOACTIVATE);
             SetForegroundWindow(self.window.0);
             if attached {
