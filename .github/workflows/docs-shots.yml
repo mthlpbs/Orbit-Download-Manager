@@ -110,6 +110,49 @@ jobs:
             }
           } | Tee-Object "$out\runner.txt"
 
+      - name: Cloud Browser and settings screenshots
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "v1.76.0"
+          $asset = "rclone-$version-windows-amd64.zip"
+          $base = "https://downloads.rclone.org/$version"
+          $demo = "C:\OrbitCloudDemo"
+          New-Item -ItemType Directory -Force "$demo\Documents", "$demo\Photos", "$demo\Archive" | Out-Null
+          Set-Content "$demo\README.txt" "Cloud Browser demo"
+          Set-Content "$demo\Project notes.txt" "Shared project notes"
+          Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile "$demo\$asset"
+          $line = (Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS").Content -split "\r?\n" |
+            Where-Object { $_ -match ("^[a-fA-F0-9]{64}\s+\*?" + [regex]::Escape($asset) + "$") }
+          if (-not $line -or (Get-FileHash "$demo\$asset" -Algorithm SHA256).Hash -ne ($line -split "\s+")[0]) {
+            throw "rclone screenshot fixture checksum failed"
+          }
+          Expand-Archive "$demo\$asset" -DestinationPath "$demo\helper"
+          Remove-Item "$demo\$asset"
+          $rclone = "$demo\helper\rclone-$version-windows-amd64\rclone.exe"
+          $config = "$demo\rclone.conf"
+          $data = "$demo\demo-files"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Move-Item "$demo\Documents", "$demo\Photos", "$demo\README.txt", "$demo\Project notes.txt" $data
+          Set-Content -Encoding ascii $config @(
+            "[Project Drive]", "type = alias", "remote = $data", "",
+            "[Team Archive]", "type = alias", "remote = $demo\Archive"
+          )
+          $cloud = @{ mode = "choose"; executable = $rclone; config = $config } | ConvertTo-Json -Compress
+          $settings = '"cloud":' + $cloud + ',"show_complete":false'
+          $out = "$env:RUNNER_TEMP\shots\cloud"
+          $common = @{
+            Exe = "target\debug\orbitdownloadmanager.exe"
+            Server = "target\debug\labserver.exe"
+            Work = "C:\CloudShots"
+            At = "40,40"
+            Show = @("cloud-browser=cloud", "cloud-settings=cloud-settings")
+            Settings = $settings
+          }
+          tools\lab\docs-shots.ps1 @common -OutDir "$out\light"
+          tools\lab\docs-shots.ps1 @common -OutDir "$out\dark" -Dark
+
       - name: Screenshots
         env:
           GALLIUM_DRIVER: llvmpipe
