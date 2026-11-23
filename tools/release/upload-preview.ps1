@@ -19,5 +19,5 @@ $manifest = Join-Path $env:RUNNER_TEMP "SHA256SUMS-$Group.txt"
 $assets | ForEach-Object {
   "{0}  {1}" -f (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLower(), (Split-Path -Leaf $_)
 } | Set-Content -Encoding ascii $manifest
-gh release upload $Tag --repo $env:GITHUB_REPOSITORY @assets $manifest
+gh release upload $Tag --repo $env:GITHUB_REPOSITORY --clobber @assets $manifest
 if ($LASTEXITCODE) { throw "Failed to attach the preview files" }
