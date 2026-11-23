@@ -49,6 +49,7 @@
                 "<all_urls>"
             ],
             "js": [
+                "mega.js",
                 "page.js"
             ],
             "all_frames": true,

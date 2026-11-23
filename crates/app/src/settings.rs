@@ -71,6 +71,7 @@ impl DebridAccount {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub cloud: crate::cloud::Preferences,
     /// Downloads → Speed Limiter → Turn on / Turn off.
     pub speed_limit_on: bool,
     /// "Maximum download speed for one file", KBytes/sec (IDM default 10).
@@ -438,6 +439,7 @@ impl Default for Settings {
             window: None,
             window_maximized: false,
             show_categories: false,
+            cloud: Default::default(),
             hidden_toolbar_items: 0,
             branches: [true, false, false, false],
             view: None,

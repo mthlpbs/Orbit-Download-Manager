@@ -1958,7 +1958,13 @@ pub fn toolbar(
             vec2(total, band_h),
         ));
         let resp = bar_ui.interact(rc, egui::Id::unique(("tb", i)), winui::pointer_only());
-        let resp = if cut { resp.on_hover_text(full) } else { resp };
+        let resp = if *icon == Icon::Cloud {
+            resp.on_hover_text(crate::i18n::t("Open Cloud Browser (Ctrl+Shift+L)"))
+        } else if cut {
+            resp.on_hover_text(full)
+        } else {
+            resp
+        };
         // A button named as its whole label, greyed or not; a drop-down's arrow is its Expand
         // (its menu); a screen reader can move its focus to it (the toolbar takes the keys).
         winui::expose(&resp, egui::Role::Button, full, *enabled, None);

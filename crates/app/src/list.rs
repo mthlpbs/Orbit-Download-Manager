@@ -275,6 +275,13 @@ impl Default for ListState {
     }
 }
 
+impl ListState {
+    pub fn cancel_selection_gesture(&mut self) {
+        self.marquee = None;
+        self.row_press = None;
+    }
+}
+
 /// The part of the column state that is saved with the download list.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Layout {

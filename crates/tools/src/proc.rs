@@ -1426,10 +1426,18 @@ fn with_cookie_trouble(message: String, warnings: &[String], tail: &VecDeque<Str
 /// Start `cmd` supervised: no window, in the job, stdout piped for the caller, stderr kept as a
 /// tail, with a PATH it can walk ([`with_usable_path`], #508), in a folder it can write that is
 /// also its TEMP ([`crate::workdir`], #834: never ODM's install folder).
-pub fn spawn(mut cmd: Command, name: &str) -> Result<Spawned, ProcError> {
+pub fn spawn(cmd: Command, name: &str) -> Result<Spawned, ProcError> {
+    spawn_with_input(cmd, name, false)
+}
+
+pub(crate) fn spawn_with_input(
+    mut cmd: Command,
+    name: &str,
+    input: bool,
+) -> Result<Spawned, ProcError> {
     with_usable_path(&mut cmd);
     crate::workdir::apply(&mut cmd, crate::workdir::folders());
-    cmd.stdin(Stdio::null())
+    cmd.stdin(if input { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]

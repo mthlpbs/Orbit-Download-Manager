@@ -66,3 +66,5 @@ These pages explain each part of the program. The tutorials walk through the thi
 ---
 
 > Screenshots in these docs show Windows and the light theme unless noted; on the website each has its dark version beside it. ODM follows the system's dark mode: when Windows (or your desktop) is set to dark, ODM is dark too.
+
+See [Cloud storage with rclone](cloud-storage.md) to set up providers and browse and transfer cloud files.

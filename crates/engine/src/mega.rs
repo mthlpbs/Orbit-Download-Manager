@@ -58,7 +58,9 @@ pub enum Link {
 pub fn is_mega(url: &Url) -> bool {
     matches!(
         url.host_str(),
-        Some("mega.nz" | "www.mega.nz" | "mega.co.nz" | "www.mega.co.nz")
+        Some(
+            "mega.nz" | "www.mega.nz" | "mega.co.nz" | "www.mega.co.nz" | "mega.io" | "www.mega.io"
+        )
     )
 }
 
@@ -383,8 +385,8 @@ fn decrypt_ecb(data: &[u8], key: &[u8; 16]) -> Result<Vec<u8>, Error> {
     }
     let cipher = Aes128::new(&(*key).into());
     let mut out = data.to_vec();
-    for block in out.chunks_exact_mut(16) {
-        let mut b = Array::try_from(&*block).expect("16-byte block");
+    for block in out.as_chunks_mut::<16>().0 {
+        let mut b = Array::from(*block);
         cipher.decrypt_block(&mut b);
         block.copy_from_slice(&b);
     }
@@ -394,7 +396,12 @@ fn attributes(data: &str, key: &[u8; 16]) -> Result<Value, Error> {
     let data = decode(data)?;
     let mut plain = decrypt_ecb(&data, key)?;
     let mut previous = [0u8; 16];
-    for (encrypted, decrypted) in data.chunks_exact(16).zip(plain.chunks_exact_mut(16)) {
+    for (encrypted, decrypted) in data
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(plain.as_chunks_mut::<16>().0)
+    {
         for i in 0..16 {
             decrypted[i] ^= previous[i];
         }
@@ -506,6 +513,8 @@ mod tests {
         let encoded = URL_SAFE_NO_PAD.encode([7u8; 32]);
         for s in [
             format!("https://mega.nz/file/Abcd1234#{encoded}"),
+            format!("https://mega.io/file/Abcd1234#{encoded}"),
+            format!("https://www.mega.co.nz/#!Abcd1234!{encoded}"),
             format!("https://mega.nz/#!Abcd1234!{encoded}"),
             format!("https://mega.nz/#N!Abcd1234!{encoded}###n=Folder12"),
         ] {

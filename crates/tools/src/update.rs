@@ -646,9 +646,6 @@ Connection: close
         }
     }
 
-    /// The Linux names looked for first are the ones tools/installer/build-linux.sh gives its
-    /// files ("$name" plus the extension), so a release and Update now agree.
-
     /// Linux: the package manager that owns the program decides; the plain programs elsewhere.
     #[test]
     fn a_linux_copy_knows_its_package_manager() {

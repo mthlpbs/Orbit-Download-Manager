@@ -106,11 +106,12 @@
     return dot > 0 ? base.slice(dot + 1) : "";
   };
 
-  const hold = (e, a) => {
+  const hold = (e, a, mega = false) => {
     e.preventDefault();
+    if (mega) e.stopImmediatePropagation();
     // The `download` name, when the link has one: the app's rules decide by it, as page.js did.
     const name = a.getAttribute("download") || "";
-    tell({ type: "link", url: a.href, ...(name ? { name } : {}) }).then((reply) => {
+    tell({ type: mega ? "mega-link" : "link", url: a.href, ...(name ? { name } : {}) }).then((reply) => {
       if (reply && reply.taken) return;
       // Not the app's (Options, an excluded site, ODM not running): the click as it was, its
       // Cmd/Shift/Ctrl too (a new tab or window stays one). This one isn't trusted, so `note`
@@ -156,6 +157,12 @@
     if (!a) return;
     if (skipping(e)) {
       tell({ type: "bypass", url: a.href });
+      return;
+    }
+    if (e.type === "click" && e.button === 0 && !e.defaultPrevented &&
+        !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey &&
+        globalThis.__orbitMega?.matches(a.href)) {
+      hold(e, a, true);
       return;
     }
     // Safari: a plain click (or Cmd/Shift: a link opened elsewhere is held the same).

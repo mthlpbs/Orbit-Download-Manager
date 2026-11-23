@@ -45,6 +45,10 @@
     "message": "Sent to Orbit Download Manager",
     "description": "shown briefly on the download button after it was clicked; keep the name Orbit Download Manager as it is"
   },
+  "menu_mega": {
+    "message": "Download with Orbit",
+    "description": "command in the browser's right-click menu on a public MEGA share; keep the name Orbit as it is"
+  },
   "menu_selected": {
     "message": "Download selected links with Orbit Download Manager",
     "description": "command in the browser's right-click menu on selected text: download the links in the selection; keep the name Orbit Download Manager as it is"
