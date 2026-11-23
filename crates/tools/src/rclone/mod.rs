@@ -21,6 +21,8 @@ pub enum Error {
     InvalidBinary,
     #[error("The rclone configuration path is invalid or unavailable")]
     ConfigPath,
+    #[error("The remote configuration changed while it was open. Reopen it and try again.")]
+    ConfigChanged,
     #[error("Invalid cloud remote name or path")]
     InvalidPath,
     #[error("The rclone operation was cancelled")]

@@ -133,6 +133,11 @@ impl Browser {
                 .with_min_inner_size([590.0, 360.0])
                 .with_icon(crate::app_icon()),
         );
+        let builder = if crate::offscreen() {
+            builder.with_position(crate::offscreen_at())
+        } else {
+            builder
+        };
         let open = ctx.show_viewport_immediate(viewport(), builder, |ui, _| {
             if ui.input(|i| i.viewport().close_requested()) {
                 return false;

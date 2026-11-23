@@ -661,7 +661,7 @@ fn move_file(from: &std::path::Path, to: &std::path::Path) -> Result<(), String>
 
 /// Whether Move/Rename can take a download now: a finished file, or nothing of it come in yet.
 fn can_move(i: &Item) -> bool {
-    i.live.is_none() && (i.status == Status::Complete || i.downloaded == 0)
+    !i.is_upload() && i.live.is_none() && (i.status == Status::Complete || i.downloaded == 0)
 }
 
 /// What is said when a download can't move, or stays while the others of a selection move.
@@ -13467,6 +13467,10 @@ impl App {
         let began = Instant::now();
         // The longest first: the downloads save while the rest is done.
         let stopping = self.stop_for_the_end();
+        self.cloud_browser = None;
+        if let Some(options) = self.options.as_mut() {
+            options.cloud = Default::default();
+        }
         // yt-dlp, gallery-dl and all they started end, and none starts any more (#1301: on
         // Linux and macOS nothing else ends them with ODM).
         odm_tools::proc::end_all();

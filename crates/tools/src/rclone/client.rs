@@ -329,7 +329,12 @@ impl Client {
             .keys()
             .position(|name| name == &old)
             .ok_or(Error::ReadOnlyRemote)?;
-        let input = format!("r\n{}\n{new}\nq\n", position + 1);
+        let selection = if old.parse::<i64>().is_ok() || old.bytes().all(|c| c.is_ascii_digit()) {
+            (position + 1).to_string()
+        } else {
+            old.clone()
+        };
+        let input = format!("r\n{selection}\n{new}\nq\n");
         let mut cmd = self.command();
         cmd.arg("config");
         background(move || process::capture(cmd, Some(&input), "rename remote", &cancel)).await?;
@@ -384,11 +389,13 @@ impl Client {
             config,
         };
         let client = Daemon::start(&staged, cancel.child_token()).await?;
+        let original = current.get(&name).cloned();
         Ok(ConfigSession {
             real: self.clone(),
             name,
             provider,
             editing,
+            original,
             client,
             _temp: temp,
         })
@@ -437,13 +444,21 @@ impl Client {
     }
 
     pub async fn mkdir(&self, dest: RemotePath, cancel: CancellationToken) -> Result<(), Error> {
-        self.output(
-            &["mkdir", "--", &dest.item_argument()?],
-            "create folder",
-            cancel,
-        )
-        .await
-        .map(drop)
+        let argument = dest.item_argument()?;
+        if self
+            .operation(
+                "operations/mkdir",
+                json!({ "fs": format!("{}:", dest.remote), "remote": dest.path }),
+                &cancel,
+            )
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.output(&["mkdir", "--", &argument], "create folder", cancel)
+            .await
+            .map(drop)
     }
 
     pub async fn remove(
@@ -452,14 +467,26 @@ impl Client {
         dir: bool,
         cancel: CancellationToken,
     ) -> Result<(), Error> {
-        let command = if dir { "purge" } else { "deletefile" };
-        self.output(
-            &[command, "--", &at.item_argument()?],
-            "delete cloud item",
-            cancel,
-        )
-        .await
-        .map(drop)
+        let argument = at.item_argument()?;
+        let (command, operation) = if dir {
+            ("purge", "operations/purge")
+        } else {
+            ("deletefile", "operations/deletefile")
+        };
+        if self
+            .operation(
+                operation,
+                json!({ "fs": format!("{}:", at.remote), "remote": at.path }),
+                &cancel,
+            )
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.output(&[command, "--", &argument], "delete cloud item", cancel)
+            .await
+            .map(drop)
     }
 
     pub async fn move_to(
@@ -539,10 +566,48 @@ impl Client {
         at: RemotePath,
         cancel: CancellationToken,
     ) -> Result<Value, Error> {
+        let argument = at.argument()?;
+        let operation = if what == "about" {
+            "operations/about"
+        } else {
+            "operations/size"
+        };
+        if let Some(value) = self
+            .operation(operation, json!({ "fs": &argument }), &cancel)
+            .await?
+        {
+            return Ok(value);
+        }
         let data = self
-            .output(&[what, "--json", "--", &at.argument()?], what, cancel)
+            .output(&[what, "--json", "--", &argument], what, cancel)
             .await?;
         serde_json::from_slice(&data).map_err(|_| Error::Output(what))
+    }
+
+    async fn operation(
+        &self,
+        endpoint: &'static str,
+        params: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Value>, Error> {
+        let daemon = match Daemon::start(self, cancel.child_token()).await {
+            Ok(daemon) => daemon,
+            Err(Error::Loopback | Error::Unsupported) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match daemon
+            .call(
+                endpoint,
+                params,
+                cancel.child_token(),
+                process::QUERY_TIMEOUT,
+            )
+            .await
+        {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::Unsupported) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn upload(
@@ -632,6 +697,7 @@ pub struct ConfigSession {
     name: String,
     provider: String,
     editing: bool,
+    original: Option<Options>,
     client: Daemon,
     _temp: tempfile::TempDir,
 }
@@ -687,6 +753,10 @@ impl ConfigSession {
     }
 
     pub async fn save(&self, cancel: CancellationToken) -> Result<(), Error> {
+        let current = self.real.config(cancel.child_token()).await?;
+        if current.get(&self.name) != self.original.as_ref() {
+            return Err(Error::ConfigChanged);
+        }
         let saved: Value = self
             .client
             .call(
