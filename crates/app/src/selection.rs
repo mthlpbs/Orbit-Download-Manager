@@ -37,6 +37,10 @@ pub struct Selection {
 }
 
 impl Selection {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
     /// `rows`: the ids of the list's rows as shown.
     pub fn apply(&mut self, pick: Pick, rows: &[u64]) {
         let at = |i: usize| rows.get(i).copied();
@@ -326,5 +330,33 @@ mod tests {
             &ROWS,
         );
         assert_eq!(s.ids(), [14]);
+    }
+
+    #[test]
+    fn closing_the_list_clears_selected_rows_and_in_progress_selection() {
+        let mut selection = Selection::default();
+        selection.set_many(&[ROWS[1], ROWS[2]]);
+        selection.apply(
+            Pick::Rows {
+                rows: vec![3],
+                add: true,
+            },
+            &ROWS,
+        );
+
+        selection.reset();
+
+        assert!(selection.ids().is_empty());
+        assert_eq!(selection.focus(), None);
+        selection.apply(Pick::Range { to: 4, add: false }, &ROWS);
+        assert_eq!(selection.ids(), &[ROWS[4]]);
+        selection.apply(
+            Pick::Rows {
+                rows: vec![5],
+                add: true,
+            },
+            &ROWS,
+        );
+        assert_eq!(selection.ids(), &[ROWS[4], ROWS[5]]);
     }
 }

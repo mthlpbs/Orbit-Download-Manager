@@ -4620,6 +4620,7 @@ impl App {
     /// The main window into the tray: downloads, queues and schedules go on. Wayland can't hide a
     /// window, so there it goes to the dock / task list instead.
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.reset_download_selection();
         #[cfg(target_os = "linux")]
         let wayland = crate::unix::on_wayland();
         #[cfg(not(target_os = "linux"))]
@@ -4634,6 +4635,11 @@ impl App {
         crate::unix::withdraw_main_window();
         self.hidden = true;
         self.start_trimming();
+    }
+
+    fn reset_download_selection(&mut self) {
+        self.selection.reset();
+        self.list.cancel_selection_gesture();
     }
 
     /// Hidden, the window's memory sits unused until it shows again: give it back to the system
@@ -4980,11 +4986,13 @@ impl App {
                     self.hide_to_tray(ctx);
                 }
                 OnClose::Minimize => {
+                    self.reset_download_selection();
                     tracing::info!("close: no visible tray icon; minimizing to the taskbar");
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     crate::dialogs::minimize(ctx, self.main_hwnd);
                 }
                 OnClose::Quit => {
+                    self.reset_download_selection();
                     tracing::info!("close: quitting");
                     self.exiting = true;
                 }
