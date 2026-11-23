@@ -216,6 +216,8 @@ impl Browser {
 
     fn connect(&mut self, prefs: &Preferences, rt: &Handle, ctx: &Context) {
         self.prefs = Some(prefs.clone());
+        self.prompt = None;
+        self.work = None;
         self.listing = None;
         self.entries.clear();
         self.visible.clear();

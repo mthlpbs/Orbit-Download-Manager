@@ -460,7 +460,7 @@ impl SettingsPane {
                     for option in provider
                         .options
                         .iter()
-                        .filter(|option| option.hide & 1 == 0 && option.advanced == advanced)
+                        .filter(|option| option.hide & 2 == 0 && option.advanced == advanced)
                     {
                         show_field(ui, option, fields.entry(option.name.clone()).or_default());
                     }
@@ -470,7 +470,7 @@ impl SettingsPane {
                 let enabled = !editor.name.trim().is_empty()
                     && provider.options.iter().all(|option| {
                         !option.required
-                            || option.hide & 1 != 0
+                            || option.hide & 2 != 0
                             || !is_empty_default(option)
                             || editor
                                 .fields

@@ -3692,6 +3692,12 @@ impl App {
         if !self.duplicate_gate(&url, || Pending::Command(Box::new(cmd.clone()))) {
             return;
         }
+        // A public MEGA folder must be expanded before it becomes file downloads.
+        if !cmd.silent && odm_engine::mega::is_folder(&url) {
+            self.show_for_dialog(ctx);
+            self.open_mega_folder(&url, ctx);
+            return;
+        }
         // Options → Downloads → "Show start download dialog" off: start (or only queue) at once.
         let skip_dialog = !self.settings.show_start_dialog;
         if cmd.later || cmd.silent || skip_dialog {
@@ -10882,16 +10888,20 @@ impl App {
         }
     }
 
+    fn open_mega_folder(&mut self, url: &url::Url, ctx: &egui::Context) {
+        self.show_import(
+            crate::transfer::import(url.as_str()),
+            crate::i18n::t("MEGA folder").into(),
+        );
+        dialogs::raise(ctx, dialogs::dialog_viewport("grabber"));
+    }
+
     /// Download File Info for an address from Add URL, the browser (`context`) or the command
     /// line. One at a time: another that arrives meanwhile waits its turn (the browser has
     /// already given its own copy up, so none may be dropped).
     fn open_file_info(&mut self, new: dialogs::NewUrl, context: ipc::Command, ctx: &egui::Context) {
         if odm_engine::mega::is_folder(&new.url) {
-            self.show_import(
-                crate::transfer::import(new.url.as_str()),
-                "MEGA folder".into(),
-            );
-            dialogs::raise(ctx, dialogs::dialog_viewport("grabber"));
+            self.open_mega_folder(&new.url, ctx);
             return;
         }
         if self.file_info.is_some() {
