@@ -231,10 +231,11 @@ impl CaptureRules {
         if let Some(off) = self.capture_off(browser) {
             return Err(off);
         }
-        if !self.auto_type(file_name) {
+        let mega = is_mega_share(url);
+        if !mega && !self.auto_type(file_name) {
             return Err(Declined::FileType);
         }
-        if !self.takes_torrents() && is_torrent(url, file_name, None) {
+        if !mega && !self.takes_torrents() && is_torrent(url, file_name, None) {
             return Err(Declined::Torrents);
         }
         if self.site_excluded(url) || page.is_some_and(|p| is_web(p) && self.site_excluded(p)) {
@@ -258,6 +259,71 @@ impl CaptureRules {
         let host = host_of(address);
         !host.is_empty() && site_listed(&self.excluded_sites, &host)
     }
+}
+
+/// MEGA shares are handed over before the browser makes a file request, so there is no extension
+/// to check. Validate the share independently of the extension's matcher.
+fn is_mega_share(address: &str) -> bool {
+    let Ok(url) = url::Url::parse(address) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none_or(|host| {
+            !matches!(
+                host.strip_prefix("www.").unwrap_or(host),
+                "mega.nz" | "mega.co.nz" | "mega.io"
+            )
+        })
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return false;
+    }
+    let shape = |value: &str, len: usize| {
+        value.len() == len
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    };
+    let key = |value: &str, len: usize, padding: &str| {
+        shape(value, len) || value.strip_suffix(padding).is_some_and(|v| shape(v, len))
+    };
+    let Some(fragment) = url.fragment() else {
+        return false;
+    };
+    if url.path() == "/" {
+        if let Some(legacy) = fragment.strip_prefix('!') {
+            return legacy
+                .split_once('!')
+                .is_some_and(|(id, secret)| shape(id, 8) && key(secret, 43, "="));
+        }
+        if let Some(legacy) = fragment.strip_prefix("F!") {
+            return legacy.split_once('!').is_some_and(|(id, rest)| {
+                let (secret, selected) = rest.split_once('!').unzip();
+                shape(id, 8)
+                    && key(secret.unwrap_or(rest), 22, "==")
+                    && selected.is_none_or(|id| shape(id, 8))
+            });
+        }
+        return false;
+    }
+    let path = url.path().strip_suffix('/').unwrap_or(url.path());
+    if let Some(id) = path.strip_prefix("/file/") {
+        return shape(id, 8) && key(fragment, 43, "=");
+    }
+    if let Some(id) = path.strip_prefix("/folder/") {
+        let (secret, selected) = fragment.split_once('/').unzip();
+        return shape(id, 8)
+            && key(secret.unwrap_or(fragment), 22, "==")
+            && selected.is_none_or(|value| {
+                value
+                    .strip_prefix("file/")
+                    .or_else(|| value.strip_prefix("folder/"))
+                    .is_some_and(|id| shape(id, 8))
+            });
+    }
+    false
 }
 
 /// Is `host` on a site of `sites` (space-separated: Options → File types' excluded sites, the
@@ -567,6 +633,34 @@ fn wildcard(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_mega_shares_follow_capture_exclusions_without_a_filename_extension() {
+        let rules = CaptureRules::default();
+        let file = format!("https://mega.io/file/File1234#{}", "A".repeat(43));
+        let folder = format!("https://mega.co.nz/#F!Folder12!{}", "A".repeat(22));
+        for address in [&file, &folder] {
+            assert_eq!(rules.accepts(address, "", CHROME, None), Ok(()));
+            assert_eq!(
+                rules.accepts(
+                    address,
+                    "",
+                    CHROME,
+                    Some("https://download.windowsupdate.com/")
+                ),
+                Err(Declined::Site)
+            );
+        }
+        let lookalike = file.replace("mega.io", "mega.io.other.test");
+        assert_eq!(
+            rules.accepts(&lookalike, "", CHROME, None),
+            Err(Declined::FileType)
+        );
+        assert_eq!(
+            rules.accepts("https://mega.io/file/File1234", "", CHROME, None),
+            Err(Declined::FileType)
+        );
+    }
 
     const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
     const EDGE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0";

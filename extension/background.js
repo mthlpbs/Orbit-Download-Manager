@@ -10,6 +10,8 @@
 // (docs/browser-help.md). The browser may stop this script whenever it is idle: what must last
 // (the rules, the status, the pause) is kept in storage, not in memory.
 
+if (!globalThis.__orbitMega && typeof importScripts === "function") importScripts("mega.js");
+const mega = globalThis.__orbitMega;
 const ext = globalThis.browser ?? globalThis.chrome;
 const HOST = "com.orbitdownloadmanager.host";
 const VERSION = ext.runtime.getManifest().version;
@@ -2266,6 +2268,24 @@ async function link(url, referrer, incognito, name) {
   return { taken: await offer(item, url, c.name).catch(() => false) };
 }
 
+async function megaLink(url, page, incognito, explicit = false) {
+  if (!mega?.matches(url)) return { taken: false };
+  if (!explicit) {
+    const { paused } = await ext.storage.local.get({ paused: false });
+    if (paused || !(await siteAccess(url))) return { taken: false };
+    const rules = await currentRules();
+    if (!rules?.capture || excludedBy(rules, url) || pageListed(rules, page)) return { taken: false };
+  }
+  // MEGA's API uses the share key, and does not need cookies from the browser page.
+  const referrer = page.split("#", 1)[0];
+  const reply = await native({
+    url, referrer, nameGuessed: true, explicit, private: incognito,
+    ...(await browserProxy(url, incognito)),
+  });
+  if (explicit && !reply.ok) explain(reply.why);
+  return { taken: Boolean(reply.ok) };
+}
+
 // Tabs opened in the last seconds: one the download was opened in (a link opened in a new tab
 // or window, Shift+click) is closed with it, as when the browser keeps the download.
 const newTabs = new Map();
@@ -2711,11 +2731,16 @@ function createMenus() {
       ext.contextMenus.create({ id, title: t(key), contexts }, () => void ext.runtime.lastError);
     add("odm-selected", ["selection"], "menu_selected");
     add("odm-all", ["page"], "menu_all");
+    if (mega) {
+      ext.contextMenus.create({
+        id: "odm-mega", title: t("menu_mega"), contexts: ["link"], targetUrlPatterns: mega.targets,
+      }, () => void ext.runtime.lastError);
+    }
   });
 }
 
 // The links in the page (all of them, or those in the selection), collected in the page.
-function pageLinks(selectedOnly) {
+function pageLinks(selectedOnly, megaPattern) {
   const ok = (h) => /^(https?|ftps?|ftpes):/i.test(h);
   let anchors = [...document.querySelectorAll("a[href]")];
   if (selectedOnly) {
@@ -2736,7 +2761,11 @@ function pageLinks(selectedOnly) {
       links.push(m.src);
     }
   }
-  return links;
+  const text = selectedOnly ? getSelection()?.toString() : document.body?.innerText;
+  const shares = megaPattern && text
+    ? [...text.matchAll(new RegExp(megaPattern, "gi"))].map((match) => match[0].replace(/[.!?]+$/, ""))
+    : [];
+  return { links, shares };
 }
 
 // ---- a page's links, in parts ------------------------------------------------------------
@@ -2832,15 +2861,20 @@ function explain(why) {
 async function menuClicked(info, tab) {
   const incognito = Boolean(tab && tab.incognito);
   const storeId = tab && tab.cookieStoreId;
+  if (info.menuItemId === "odm-mega") {
+    await megaLink(info.linkUrl, info.pageUrl || "", incognito, true);
+    return;
+  }
   if ((info.menuItemId === "odm-selected" || info.menuItemId === "odm-all") && tab) {
     let links = [];
     try {
       const [res] = await ext.scripting.executeScript({
         target: { tabId: tab.id, frameIds: [info.frameId || 0] },
         func: pageLinks,
-        args: [info.menuItemId === "odm-selected"],
+        args: [info.menuItemId === "odm-selected", mega?.textPattern || ""],
       });
-      links = (res && res.result) || [];
+      const result = res?.result;
+      if (result) links = [...new Set([...result.links, ...result.shares.filter((url) => mega?.matches(url))])];
     } catch {
       // A page extensions may not read (the browser's own, a store).
     }
@@ -3172,6 +3206,9 @@ async function pageMessage(m, sender) {
   if (m.type === "link" && typeof m.url === "string") {
     const name = typeof m.name === "string" ? m.name.split(/[\\/]/).pop().slice(0, 255) : "";
     return link(m.url, page || "", Boolean(tab.incognito), name);
+  }
+  if (m.type === "mega-link") {
+    return megaLink(m.url, page || "", Boolean(tab.incognito));
   }
   // Safari's page.js, at each page: the rules it holds links by, refreshed when old (see `link`).
   if (m.type === "rules") {

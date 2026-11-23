@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 const readText = (url) => readFileSync(url instanceof URL ? url : new URL(url, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 const code = readText("../../extension/background.js");
+const megaCode = readText("../../extension/mega.js");
 const DEFAULT_TYPES = "3GP 7Z AAC EXE ISO MP3 MP4 MSI PDF R0* RAR ZIP";
 
 // A fake extension API; `firefox` picks which download event exists. `reply` is the app's
@@ -208,7 +209,7 @@ function fakeApi({
           if (!frames) throw new Error("Cannot access contents of the page");
           return Object.entries(frames).map(([frameId, result]) => ({ frameId: Number(frameId), result }));
         }
-        return func ? [{ result: pageLinks }] : [];
+        return func ? [{ result: Array.isArray(pageLinks) ? { links: pageLinks, shares: [] } : pageLinks }] : [];
       },
     },
     action: {
@@ -294,6 +295,7 @@ function load(api, firefox, extra = {}) {
   if (firefox) ctx.browser = api;
   else ctx.chrome = api;
   Object.assign(ctx, extra);
+  vm.runInNewContext(megaCode, ctx);
   vm.runInNewContext(code, ctx);
   // Its globals (the functions it declares), for the tests of its parts (#1092: called as they are).
   return ctx;
@@ -522,7 +524,7 @@ const ok = (what) => {
   await settle();
   assert.ok(calls.some((c) => c[0] === "openTab" && c[1].endsWith("#not-installed")));
   const items = calls.filter((c) => c[0] === "menu-item").map((c) => c[1].id);
-  assert.deepEqual(items, ["odm-selected", "odm-all"]);
+  assert.deepEqual(items, ["odm-selected", "odm-all", "odm-mega"]);
   ok("installed without the app: the help page, the menus");
 }
 
@@ -837,6 +839,44 @@ const ok = (what) => {
   await failing.listeners.menu({ menuItemId: "odm-all", pageUrl: "https://x/" }, { id: 1 });
   assert.ok(failing.calls.some((c) => c[0] === "openTab" && c[1].endsWith("#not-running")));
   ok("context menu: page links still work and the single-link command is retired");
+}
+
+// MEGA shares keep their complete fragments in capture, context menus and link batches.
+{
+  const key = "A".repeat(43);
+  const folderKey = "B".repeat(21) + "A";
+  const urls = [
+    "https://mega.nz/file/File1234#" + key,
+    "https://mega.nz/folder/Folder12#" + folderKey + "/file/File1234",
+    "https://www.mega.co.nz/#!File1234!" + key,
+    "https://mega.io/#F!Folder12!" + folderKey,
+  ];
+  for (const firefox of [false, true]) {
+    const { api, listeners, calls } = fakeApi({ firefox, pageLinks: { links: [urls[0]], shares: urls } });
+    const g = load(api, firefox, {
+      document: {
+        querySelectorAll: () => [],
+        body: { innerText: urls.map((url) => "(" + url + ").").join("\n") },
+      },
+    });
+    for (const url of urls) assert.ok(g.__orbitMega.matches(url));
+    assert.ok(!g.__orbitMega.matches(urls[0].replace("mega.nz", "mega.nz.lookalike.test")));
+    assert.ok(!g.__orbitMega.matches(urls[0].split("#")[0]));
+    assert.ok(!g.__orbitMega.matches(urls[0].replace("mega.nz", "hello@mega.nz")));
+    assert.deepEqual(Array.from(g.pageLinks(false, g.__orbitMega.textPattern).shares), urls);
+    const taken = await g.pageMessage({ type: "mega-link", url: urls[0] }, { url: "https://page.test/" });
+    assert.equal(taken.taken, true);
+    assert.equal(natives(calls).find((m) => m.url)?.url, urls[0]);
+    await listeners.menu({ menuItemId: "odm-mega", pageUrl: "https://page.test/", linkUrl: urls[1] }, { id: 1 });
+    assert.ok(natives(calls).some((m) => m.url === urls[1] && m.explicit));
+    await listeners.menu({ menuItemId: "odm-all", pageUrl: "https://page.test/" }, { id: 1 });
+    assert.deepEqual(natives(calls).find((m) => m.links)?.links, urls);
+  }
+  const paused = fakeApi({ firefox: false, rules: { capture: false } });
+  const g = load(paused.api, false);
+  assert.equal((await g.pageMessage({ type: "mega-link", url: urls[0] }, { url: "https://page.test/" })).taken, false);
+  assert.ok(!natives(paused.calls).some((m) => m.url));
+  ok("MEGA shares: modern and legacy URL formats, click, context menu and visible page text");
 }
 
 // Link recovery is scoped to the download's source page and leaves private tabs alone.
@@ -1406,6 +1446,7 @@ const ok = (what) => {
 
   const ctx = { URL, URLSearchParams, console: quietConsole, setTimeout, clearTimeout, Promise, TextDecoder, fetch: fakeFetch, navigator: { userAgent: "UA" } };
   ctx.chrome = fakeApi({ firefox: false }).api;
+  vm.runInNewContext(megaCode, ctx);
   vm.runInNewContext(code, ctx);
   for (const [title, url, want] of [
     [film.tab.title, film.tab.url, film.sent],
@@ -1433,6 +1474,7 @@ const ok = (what) => {
 {
   const ctx = { URL, URLSearchParams, console: quietConsole, setTimeout, clearTimeout, Promise, TextDecoder, fetch: async () => ({ ok: false }), navigator: { userAgent: "UA" } };
   ctx.chrome = fakeApi({ firefox: false }).api;
+  vm.runInNewContext(megaCode, ctx);
   vm.runInNewContext(code, ctx);
   for (const [text, want] of [
     ["#EXTM3U\n#EXT-X-VERSION:3", "hls"],
@@ -1687,6 +1729,7 @@ const MPD = (protect) => `<?xml version="1.0"?>
   // the same cases (crates/engine/tests/data/media-names.json), the same types, the same scripts.
   const ctx = { URL, URLSearchParams, console: quietConsole, setTimeout, clearTimeout, Promise, TextDecoder, fetch: fakeFetch, navigator: { userAgent: "UA" } };
   ctx.chrome = fakeApi({ firefox: false }).api;
+  vm.runInNewContext(megaCode, ctx);
   vm.runInNewContext(code, ctx);
   const cases = JSON.parse(readText("../../crates/engine/tests/data/media-names.json")).cases;
   for (const [u, mime, title, want] of cases) assert.equal(ctx.mediaName(u, mime, title, false).name, want, u);
@@ -4230,11 +4273,11 @@ ok("#1345 Chromium: Telegram Web's service-worker downloads stay in the browser"
         id: "ours",
         getManifest: () => (safari ? { browser_specific_settings: { safari: {} } } : {}),
         getURL: (p) => (firefox ? "moz-extension://5d0c/" : safari ? "safari-web-extension://5d0c/" : "chrome-extension://ours/") + p,
-        sendMessage: async (m) => (sent.push(JSON.parse(JSON.stringify(m))), m.type === "link" ? { taken } : { ok: true }),
+        sendMessage: async (m) => (sent.push(JSON.parse(JSON.stringify(m))), ["link", "mega-link"].includes(m.type) ? { taken } : { ok: true }),
       },
       storage: { local: { get: async () => stored }, onChanged: { addListener(f) { storageChanged = f; }, removeListener() {} } },
     };
-    vm.runInNewContext(pageCode, {
+    vm.runInNewContext(megaCode + "\n" + pageCode, {
       browser: api,
       Element,
       MouseEvent,
@@ -4249,7 +4292,7 @@ ok("#1345 Chromium: Telegram Web's service-worker downloads stay in the browser"
     // back up to the window (`page`: what the page's own listener does with it on the way).
     const click = (href, extra = {}, attrs, page = () => {}) => {
       const a = new Element(href, attrs);
-      const e = { type: "click", button: 0, isTrusted: true, altKey: false, target: a, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra };
+      const e = { type: "click", button: 0, isTrusted: true, altKey: false, target: a, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() {}, ...extra };
       handlers.pointerdown({ ...e, type: "pointerdown" });
       handlers.click(e);
       page(e);
@@ -4292,6 +4335,15 @@ ok("#1345 Chromium: Telegram Web's service-worker downloads stay in the browser"
   assert.ok(!t.click("https://x.test/f/a.zip").e.defaultPrevented);
   t = await run({ safari: false, taken: true });
   assert.ok(!t.click("https://x.test/f/a.zip").e.defaultPrevented, "Chrome and Firefox take it from the downloads API");
+  const share = "https://mega.nz/folder/Folder12#" + "A".repeat(22);
+  ({ a, e } = t.click(share));
+  await t.settle();
+  assert.ok(e.defaultPrevented && a.clicks === 0);
+  assert.deepEqual(t.sent.pop(), { type: "mega-link", url: share });
+  const refused = await run({ firefox: true, taken: false });
+  ({ a, e } = refused.click(share));
+  await t.settle();
+  assert.ok(e.defaultPrevented && a.clicks === 1);
   // #332, Alt (Option on a Mac) on a link. Chromium (and Safari) download it themselves at the
   // click: the press already said it, the click is left as it is.
   ({ a, e } = t.click("https://x.test/f/a.zip", { altKey: true }));

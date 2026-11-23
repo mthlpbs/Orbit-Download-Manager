@@ -58,7 +58,9 @@ pub enum Link {
 pub fn is_mega(url: &Url) -> bool {
     matches!(
         url.host_str(),
-        Some("mega.nz" | "www.mega.nz" | "mega.co.nz" | "www.mega.co.nz")
+        Some(
+            "mega.nz" | "www.mega.nz" | "mega.co.nz" | "www.mega.co.nz" | "mega.io" | "www.mega.io"
+        )
     )
 }
 
@@ -506,6 +508,8 @@ mod tests {
         let encoded = URL_SAFE_NO_PAD.encode([7u8; 32]);
         for s in [
             format!("https://mega.nz/file/Abcd1234#{encoded}"),
+            format!("https://mega.io/file/Abcd1234#{encoded}"),
+            format!("https://www.mega.co.nz/#!Abcd1234!{encoded}"),
             format!("https://mega.nz/#!Abcd1234!{encoded}"),
             format!("https://mega.nz/#N!Abcd1234!{encoded}###n=Folder12"),
         ] {
