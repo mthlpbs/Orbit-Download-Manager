@@ -191,18 +191,19 @@ impl Browser {
                                         if row.rate > 0.0 {
                                             ui.label(crate::model::rate(row.rate));
                                         }
-                                        match row.status {
+                                        let control = match row.status {
                                             Status::Downloading | Status::Queued => {
-                                                if ui.button(t("Cancel")).clicked() {
-                                                    actions.push(Action::Cancel(row.id));
-                                                }
+                                                Some((t("Cancel"), Action::Cancel(row.id)))
                                             }
                                             Status::Stopped | Status::Error => {
-                                                if ui.button(t("Retry")).clicked() {
-                                                    actions.push(Action::Retry(row.id));
-                                                }
+                                                Some((t("Retry"), Action::Retry(row.id)))
                                             }
-                                            _ => {}
+                                            _ => None,
+                                        };
+                                        if let Some((label, action)) = control
+                                            && ui.button(label).clicked()
+                                        {
+                                            actions.push(action);
                                         }
                                     })
                                 });
