@@ -1,0 +1,31 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g clip-path="url(#clip0_82_1366)">
+<path d="M17.6408 45.2696C19.2304 41.3352 25.6392 39.5352 35.4573 40.2657C45.2754 40.9963 57.6985 44.1974 69.9937 49.165C82.2889 54.1326 93.4491 60.4597 101.019 66.7544C108.589 73.0491 111.949 78.7958 110.359 82.7303" stroke-width="4" stroke-linecap="round" stroke="white" stroke-opacity="0.38"/>
+<path d="M64 25C85.54 25 103 42.46 103 64C103 85.54 85.54 103 64 103C42.46 103 25 85.54 25 64C25 42.46 42.46 25 64 25ZM64 43C52.4 43 43 52.4 43 64C43 75.6 52.4 85 64 85C75.6 85 85 75.6 85 64C85 52.4 75.6 43 64 43Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint0_linear_82_1366)"/>
+<path d="M110.359 82.7303C108.77 86.6648 102.361 88.4647 92.5428 87.7342C82.7247 87.0037 70.3016 83.8025 58.0064 78.8349C45.7111 73.8673 34.551 67.5402 26.981 61.2455C19.411 54.9508 16.0512 49.2041 17.6409 45.2697" stroke-width="4.4" stroke-linecap="round" stroke="white"/>
+<path d="M110.4 94.8C117.027 94.8 122.4 89.4275 122.4 82.8C122.4 76.1726 117.027 70.8 110.4 70.8C103.772 70.8 98.3999 76.1726 98.3999 82.8C98.3999 89.4275 103.772 94.8 110.4 94.8Z" fill="#FFB24A" fill-opacity="0.22"/>
+<g filter="url(#filter0_d_82_1366)">
+<path d="M110.4 89.6C114.156 89.6 117.2 86.5555 117.2 82.8C117.2 79.0445 114.156 76 110.4 76C106.645 76 103.6 79.0445 103.6 82.8C103.6 86.5555 106.645 89.6 110.4 89.6Z" fill="#FFB24A"/>
+</g>
+</g>
+<defs>
+<filter id="filter0_d_82_1366" x="91.6001" y="64" width="37.6001" height="37.6" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feOffset/>
+<feGaussianBlur stdDeviation="6"/>
+<feColorMatrix type="matrix" values="0 0 0 0 1 0 0 0 0 0.7 0 0 0 0 0.29 0 0 0 0.9 0"/>
+<feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow_82_1366"/>
+<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow_82_1366" result="shape"/>
+</filter>
+<linearGradient id="paint0_linear_82_1366" x1="34" y1="26" x2="94" y2="102" gradientUnits="userSpaceOnUse">
+<stop stop-color="#CDD3FF"/>
+<stop offset="0.42" stop-color="#AE7BF8"/>
+<stop offset="0.72" stop-color="#EC5CB6"/>
+<stop offset="1" stop-color="#FF9271"/>
+</linearGradient>
+<clipPath id="clip0_82_1366">
+<rect width="128" height="128" fill="white"/>
+</clipPath>
+</defs>
+</svg>
