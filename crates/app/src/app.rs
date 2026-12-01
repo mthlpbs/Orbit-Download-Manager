@@ -2817,6 +2817,14 @@ impl App {
         if ids.is_empty() {
             return;
         }
+        let queued_at = model::now_stamp();
+        for id in &ids {
+            if let Some(item) = self.item(*id)
+                && item.status != Status::Downloading
+            {
+                item.last_try = Some(queued_at.clone());
+            }
+        }
         if ask && self.queue_pick.is_none() {
             let names = self.queues.iter().map(|q| q.name.clone()).collect();
             self.queue_pick = Some((ids, dialogs::QueuePick::new(names)));
@@ -8176,6 +8184,11 @@ impl App {
                     }
                     if !self.queues[q].items.contains(&id) {
                         self.queues[q].items.push(id);
+                        if let Some(item) = self.item(id)
+                            && item.status != Status::Downloading
+                        {
+                            item.last_try = Some(model::now_stamp());
+                        }
                     }
                 }
                 self.dirty = true;
@@ -8452,6 +8465,10 @@ impl App {
                 self.path_config = Some(crate::helpers::Programs::paths());
             }
             Cmd::Options => {
+                self.open_menu = None;
+                self.popup = None;
+                self.alt_down = false;
+                self.alt_alone = false;
                 if self.options.is_none() {
                     self.options_restore_main =
                         !self.hidden && ctx.input(|i| i.viewport().minimized != Some(true));
@@ -10072,7 +10089,17 @@ impl App {
         let typing = ctx
             .memory(|m| m.focused())
             .is_some_and(|id| egui::TextEdit::load_state(&ctx, id).is_some());
-        if self.open_menu.is_none() && self.popup.is_none() && !typing {
+        let returning_from_options = ctx.data_mut(|d| {
+            d.remove_temp::<bool>(egui::Id::unique("returning-from-options"))
+                .unwrap_or(false)
+        });
+        if self.open_menu.is_none()
+            && self.popup.is_none()
+            && self.options.is_none()
+            && !returning_from_options
+            && ctx.input(|i| i.focused)
+            && !typing
+        {
             let labels: Vec<String> = chrome::menus(ui.painter())
                 .iter()
                 .map(|(l, ..)| chrome::menu_letter(l))
@@ -12463,8 +12490,17 @@ impl App {
                     self.apply_options(new);
                 }
             }
-            if self.options.is_none() && std::mem::take(&mut self.options_restore_main) {
-                self.show_window(ctx);
+            if self.options.is_none() {
+                self.open_menu = None;
+                self.popup = None;
+                self.alt_down = false;
+                self.alt_alone = false;
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::unique("returning-from-options"), true);
+                });
+                if std::mem::take(&mut self.options_restore_main) {
+                    self.show_window(ctx);
+                }
             }
         }
         if let Some(mut s) = self.scheduler.take() {
@@ -14457,6 +14493,35 @@ mod add_batch_tests {
         let dests: Vec<_> = one.items.iter().map(|i| i.dest.clone()).collect();
         assert_eq!(dests, [folder.join("img01.jpg"), folder.join("part02.zip")]);
         assert!(!folder.exists(), "nothing made on the disk by OK");
+    }
+
+    #[test]
+    fn queued_batches_receive_last_try_dates_before_their_first_download() {
+        let mut app = app();
+        app.queues = vec![Queue::new("Main download queue", false)];
+        app.settings.queue_panel_batch = false;
+        app.add_batch(added(None));
+        for item in &app.items {
+            assert_eq!(item.status, Status::Queued);
+            assert!(
+                item.last_try
+                    .as_deref()
+                    .and_then(model::stamp_time)
+                    .is_some()
+            );
+        }
+        let active = app.items[0].id;
+        let waiting = app.items[1].id;
+        app.item(active).unwrap().last_try = Some("Nov 30 12:00:00 2026".into());
+        app.item(active).unwrap().status = Status::Downloading;
+        app.queue_later(vec![active, waiting], false);
+        assert_eq!(
+            app.item(active).unwrap().last_try.as_deref(),
+            Some("Nov 30 12:00:00 2026")
+        );
+        app.list.sort = Some((6, false));
+        app.view = View::All;
+        assert_eq!(app.view_ids(), [waiting, active]);
     }
 }
 

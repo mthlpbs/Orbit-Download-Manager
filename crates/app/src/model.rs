@@ -1195,6 +1195,7 @@ impl Item {
 
     /// A new, not yet started download (queued state, nothing on disk).
     pub fn new(id: u64, url: Url, dest: PathBuf, category: Category) -> Self {
+        let added = now_stamp();
         Item {
             id,
             url,
@@ -1209,11 +1210,11 @@ impl Item {
             status: Status::Queued,
             category,
             description: String::new(),
-            last_try: None,
+            last_try: Some(added.clone()),
             error: None,
             resumable: None,
             checksum: None,
-            added: Some(now_stamp()),
+            added: Some(added),
             own_limit: None,
             video: None,
             torrent: None,

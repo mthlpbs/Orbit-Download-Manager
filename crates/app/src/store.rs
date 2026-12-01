@@ -122,6 +122,11 @@ fn load_from(p: &Path, empty: Loaded) -> Loaded {
                 // The page it came from is sent again (#795): the browser's other context
                 // (cookies, User-Agent) is memory only.
                 i.context.referer = i.referer.clone();
+                // Older waiting rows have no attempt date. Use their queued date so they
+                // participate in Last Try Date sorting before their first download.
+                if i.status == Status::Queued && i.last_try.is_none() {
+                    i.last_try = Some(i.added.clone().unwrap_or_else(crate::model::now_stamp));
+                }
                 // Downloads that were running when the app closed are now stopped (resumable).
                 if i.status == Status::Downloading {
                     i.status = Status::Stopped;
@@ -710,6 +715,42 @@ mod tests {
         let loaded = load_from(&p, empty());
         assert_eq!(loaded.items[0].size, Some(100));
         assert_eq!(loaded.items[1].size, Some(100));
+    }
+
+    #[test]
+    fn queued_saved_items_receive_dates_without_replacing_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let mut items: Vec<_> = (1..=4)
+            .map(|id| {
+                Item::new(
+                    id,
+                    "https://files.test/file.zip".parse().unwrap(),
+                    dir.path().join(format!("file{id}.zip")),
+                    crate::model::Category::General,
+                )
+            })
+            .collect();
+        let added = items[0].added.clone();
+        items[0].last_try = None;
+        items[1].last_try = None;
+        items[1].added = None;
+        let attempted = items[2].last_try.clone();
+        items[3].status = Status::Complete;
+        items[3].last_try = None;
+        let layout = crate::list::ListState::default().layout();
+        save_to(&p, 5, &items, &layout, &Settings::default(), &[]).unwrap();
+        let loaded = load_from(&p, empty());
+        assert_eq!(loaded.items[0].last_try, added);
+        assert!(
+            loaded.items[1]
+                .last_try
+                .as_deref()
+                .and_then(crate::model::stamp_time)
+                .is_some()
+        );
+        assert_eq!(loaded.items[2].last_try, attempted);
+        assert_eq!(loaded.items[3].last_try, None);
     }
 
     #[test]

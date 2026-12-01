@@ -487,8 +487,9 @@ impl Progress {
         if let Some(p) = crate::dialogs::place(ctx, key, expanded) {
             builder = builder.with_position(p);
         }
-        // Minimize hides it in the notification area when asked (and a tray can bring it back).
-        let minimize_hides = self.tray && self.minimize_to_tray;
+        // Running downloads stay on the taskbar. Paused windows may minimize to the tray.
+        let minimize_hides =
+            self.tray && self.minimize_to_tray && item.status != Status::Downloading;
         // The window, once its frame is applied (Windows: its caption parts go to its hit test).
         let action = ctx.show_viewport_immediate(vid, builder, |ui, _| {
             crate::dialogs::keyboard_to_click(ui.ctx());

@@ -6890,18 +6890,77 @@ pub mod caption {
         if sweep > 0.0 {
             let start = if large { fraction } else { 0.0 };
             let steps = (24.0 * sweep).ceil() as u32;
-            let points = std::iter::once(center)
-                .chain((0..=steps).map(|i| {
-                    let a = (start + sweep * i as f32 / steps as f32) * std::f32::consts::TAU
-                        - std::f32::consts::FRAC_PI_2;
-                    center + vec2(a.cos(), a.sin()) * radius
-                }))
-                .collect();
-            p.add(egui::Shape::convex_polygon(
-                points,
-                if large { pending } else { done },
-                Stroke::NONE,
-            ));
+            // A narrow antialiased polygon has an acute join at the center: its miter
+            // shoots outside the icon near 0% (and near 100% for the pending slice).
+            // Explicit triangles keep every vertex inside the circle at any percentage.
+            let color = if large { pending } else { done };
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(center, color);
+            for i in 0..=steps {
+                let a = (start + sweep * i as f32 / steps as f32) * std::f32::consts::TAU
+                    - std::f32::consts::FRAC_PI_2;
+                mesh.colored_vertex(center + vec2(a.cos(), a.sin()) * radius, color);
+            }
+            for i in 0..steps {
+                mesh.add_triangle(0, i + 1, i + 2);
+            }
+            p.add(egui::Shape::mesh(mesh));
+        }
+    }
+
+    #[cfg(test)]
+    mod download_mark_tests {
+        use super::*;
+
+        #[test]
+        fn download_mark_stays_inside_its_icon_at_small_and_large_percentages() {
+            for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(scale);
+                let center = pos2(50.0, 50.0);
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    for fraction in [
+                        0.0,
+                        1e-12,
+                        1e-8,
+                        1e-5,
+                        0.001,
+                        0.01,
+                        0.03,
+                        0.1,
+                        0.25,
+                        0.5,
+                        0.500001,
+                        0.75,
+                        0.97,
+                        0.99,
+                        0.99999,
+                        1.0 - 1e-8,
+                        1.0 - 1e-12,
+                        1.0,
+                    ] {
+                        download_mark(ui.painter(), center, fraction);
+                    }
+                });
+                let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+                assert!(!primitives.is_empty());
+                // The base circle's antialiasing may extend by a physical pixel.
+                let bound = 6.0 + 2.0 / output.pixels_per_point;
+                for primitive in primitives {
+                    let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else {
+                        panic!("the progress icon should contain only meshes");
+                    };
+                    for vertex in mesh.vertices {
+                        assert!(
+                            vertex.pos.is_finite()
+                                && (vertex.pos.x - center.x).abs() <= bound
+                                && (vertex.pos.y - center.y).abs() <= bound,
+                            "progress icon escaped its bounds at scale {scale}: {:?}",
+                            vertex.pos
+                        );
+                    }
+                }
+            }
         }
     }
 
