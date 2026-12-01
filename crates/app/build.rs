@@ -22,6 +22,8 @@ fn main() {
         println!("cargo:rerun-if-changed=assets/icons/app/odm.ico");
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icons/app/odm.ico")
+            .set("FileVersion", include_str!("../../VERSION").trim())
+            .set("ProductVersion", include_str!("../../VERSION").trim())
             .set("ProductName", "Orbit Download Manager")
             .set("FileDescription", "Orbit Download Manager")
             .set("CompanyName", "Mithila Prabashwara")

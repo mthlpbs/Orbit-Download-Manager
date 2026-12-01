@@ -41,7 +41,7 @@ if ($LASTEXITCODE) { throw "Windows packaging failed" }
 if ($WithoutExtension) { return }
 & node (Join-Path $root "tools\extension\check-pack.mjs")
 if ($LASTEXITCODE) { throw "extension validation failed" }
-$version = [regex]::Match((Get-Content (Join-Path $root "Cargo.toml") -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+$version = (Get-Content -LiteralPath (Join-Path $root "VERSION") -Raw).Trim()
 $dist = Join-Path $root "target\dist"
 Copy-Item -LiteralPath (Join-Path $root "target\extension\odm-chromium.zip") -Destination (Join-Path $dist "OrbitDownloadManager-$version-extension-chromium.zip")
 Copy-Item -LiteralPath (Join-Path $root "target\extension\odm-firefox.xpi") -Destination (Join-Path $dist "OrbitDownloadManager-$version-extension-firefox.xpi")

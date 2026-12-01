@@ -17,7 +17,7 @@ use serde_json::json;
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = odm_ipc::RELEASE_VERSION,
     about = "Orbit Download Manager command line",
     long_about = "Orbit Download Manager command line: downloads, videos and torrents without the \
                   window, and the running app's automation API. Guide: \

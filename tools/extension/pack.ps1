@@ -26,6 +26,7 @@ function Remove-BuildFolder([string]$folder) {
 $cargo = Get-Content (Join-Path $root "Cargo.toml") -Raw
 $version = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
 if (-not $version) { throw "no version in Cargo.toml" }
+$releaseVersion = (Get-Content -LiteralPath (Join-Path $root "VERSION") -Raw).Trim()
 # The stores take one to four dot-separated numbers only (no "-rc.1").
 if ($version -notmatch '^\d+(\.\d+){0,3}$') { throw "version ${version}: browsers take only numbers like 1.2.3" }
 foreach ($kind in "chromium", "firefox") {
@@ -48,6 +49,9 @@ foreach ($kind in "chromium", "firefox") {
   $json = Get-Content (Join-Path $src $manifest) -Raw
   # The first "version" only (the manifest's own).
   $json = ([regex]'("version"\s*:\s*)"[^"]*"').Replace($json, "`${1}`"$version`"", 1)
+  if ($kind -eq "chromium") {
+    $json = ([regex]'("version_name"\s*:\s*)"[^"]*"').Replace($json, "`${1}`"$releaseVersion`"", 1)
+  }
   [IO.File]::WriteAllText((Join-Path $dir "manifest.json"), $json, (New-Object Text.UTF8Encoding $false))
 }
 # The Chrome Web Store's copy of the chromium folder. The store signs it with its own key (it

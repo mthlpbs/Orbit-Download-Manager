@@ -337,7 +337,7 @@ impl ServerHandler for Server {
         )
         .with_server_info(rmcp::model::Implementation::new(
             "orbitdownloadmanager",
-            env!("CARGO_PKG_VERSION"),
+            odm_ipc::RELEASE_VERSION,
         ))
         .with_instructions(INSTRUCTIONS)
     }

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 const APP: &str = env!("CARGO_BIN_EXE_orbitdownloadmanager");
 /// The main window's title (main.rs MAIN_TITLE).
-const MAIN: &str = concat!("Orbit Download Manager ", env!("CARGO_PKG_VERSION"));
+const MAIN: &str = concat!("Orbit Download Manager ", include_str!("../../../VERSION"));
 
 /// The app, ended and reaped however the test leaves it (a failed assert too).
 struct Process(Child);

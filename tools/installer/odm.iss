@@ -10,7 +10,7 @@
 ; Windows Credential Manager (orbitdownloadmanager --forget-sign-ins).
 
 #ifndef AppVersion
-  #define AppVersion "26.11.21"
+  #define AppVersion "26.12.01"
 #endif
 #define AppName "Orbit Download Manager"
 #define AppExe "orbitdownloadmanager.exe"
@@ -80,6 +80,8 @@ ChangesAssociations=yes
 ; fallback for anything else holding the files (a browser running the host).
 CloseApplications=yes
 VersionInfoVersion={#AppVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoCompany=Mithila Prabashwara
 VersionInfoDescription={#AppName} setup
 VersionInfoProductName={#AppName}

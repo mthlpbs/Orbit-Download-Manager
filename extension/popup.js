@@ -44,7 +44,7 @@ async function show() {
   $("take").checked = !state.paused;
   $("take").disabled = !connected;
   $("open").disabled = $("options").disabled = !connected;
-  $("version").textContent = state.version || ext.runtime.getManifest().version || "";
+  $("version").textContent = state.version || ext.runtime.getManifest().version_name || ext.runtime.getManifest().version || "";
   $("connection-alert").hidden = connected && !updating;
   $("popup").classList.toggle("has-alert", !connected || updating);
   $("alert-title").textContent = updating ? "Update Orbit for all features" : "Orbit can’t receive downloads";

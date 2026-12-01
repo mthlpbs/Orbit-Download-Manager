@@ -419,7 +419,7 @@ fn answer(m: Message, rules: &odm_ipc::capture::CaptureRules) -> Reply {
     if m.rules || m.hello {
         return Reply {
             ok: true,
-            version: Some(env!("CARGO_PKG_VERSION")),
+            version: Some(odm_ipc::RELEASE_VERSION),
             types: Some(rules.auto_types.clone()),
             capture: Some(rules.captures(browser)),
             excluded_sites: Some(rules.excluded_sites.clone()),
@@ -2492,7 +2492,7 @@ mod tests {
         };
         let r = answer(hello(), &rules);
         assert!(r.ok && r.capture == Some(true) && r.opened == Some(true));
-        assert_eq!(r.version, Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(r.version, Some(odm_ipc::RELEASE_VERSION));
         assert!(r.excluded_sites.unwrap().contains("windowsupdate"));
         rules.browsers = vec![("Mozilla Firefox".into(), false)];
         assert_eq!(

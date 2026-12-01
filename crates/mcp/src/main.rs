@@ -10,7 +10,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {
             "--version" | "-V" => {
-                println!("orbitdownloadmanager-mcp {}", env!("CARGO_PKG_VERSION"))
+                println!("orbitdownloadmanager-mcp {}", odm_ipc::RELEASE_VERSION)
             }
             _ => println!(
                 "orbitdownloadmanager-mcp: Orbit Download Manager's MCP server, for AI \

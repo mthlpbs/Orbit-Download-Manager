@@ -28,9 +28,8 @@ $bin = Join-Path $root "target\$target\release"
 # The files' names: x64's as before, the others with their processor.
 $suffix = if ($Arch -eq "x64") { "" } else { "-$Arch" }
 
-$cargo = Get-Content (Join-Path $root "Cargo.toml") -Raw
-$version = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-if (-not $version) { throw "no version in Cargo.toml" }
+$version = (Get-Content -LiteralPath (Join-Path $root "VERSION") -Raw).Trim()
+if (-not $version) { throw "no release version in VERSION" }
 
 if (-not $NoBuild) {
   # The build machine's paths out of the programs (#25): panic locations and debug info say

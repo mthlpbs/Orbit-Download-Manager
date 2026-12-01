@@ -9,6 +9,9 @@ pub mod browsers;
 pub mod capture;
 pub mod extension;
 
+/// The public release label. Cargo uses the numeric SemVer form without leading zeroes.
+pub const RELEASE_VERSION: &str = include_str!("../../../VERSION");
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;

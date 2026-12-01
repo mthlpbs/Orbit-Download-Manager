@@ -18,7 +18,7 @@ const LATEST: &str = "https://api.github.com/repos/mthlpbs/Orbit-Download-Manage
 /// The repository on GitHub (`owner/name`): its release pages when GitHub's API refuses for its
 /// rate limit (#1337).
 const REPO_PATH: &str = "mthlpbs/Orbit-Download-Manager";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = odm_ipc::RELEASE_VERSION;
 pub const COMMIT: &str = env!("ODM_COMMIT");
 /// While ODM runs, the automatic check comes again this often (it also checks at every start).
 pub const CHECK_EVERY: i64 = 24 * 3600;
