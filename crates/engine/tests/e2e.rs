@@ -68,6 +68,144 @@ fn max_concurrent(log: &[LogEntry]) -> usize {
         .unwrap_or(0) as usize
 }
 
+/// Partial bytes stay in the download cache. The finished file is what lands in the download
+/// folder, with no part file or resume state left beside it or in the cache.
+#[tokio::test]
+async fn a_download_is_cached_then_moved_into_its_folder() {
+    let s = server("").await;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let req = Request {
+        url: s.url("/gen/1M/cached.bin?seed=7").parse().unwrap(),
+        headers: Default::default(),
+        dest: Destination::Dir(dir.path().to_owned()),
+    };
+    let out = Download::start(
+        req,
+        Options {
+            mega_cache: Some(cache.path().to_owned()),
+            ..fast_opts()
+        },
+    )
+    .wait()
+    .await
+    .expect("download succeeds");
+    assert!(out.path.starts_with(dir.path()), "{}", out.path.display());
+    let data = std::fs::read(&out.path).unwrap();
+    let mut want = vec![0; data.len()];
+    content::fill(7, 0, &mut want);
+    assert_eq!(data, want);
+    assert!(!odm_engine::naming::part_path(&out.path).exists());
+    assert!(!odm_engine::state::state_path(&out.path).exists());
+    let mut left = Vec::new();
+    let mut stack = vec![cache.path().to_owned()];
+    while let Some(folder) = stack.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                left.push(path);
+            }
+        }
+    }
+    assert!(left.is_empty(), "cache still holds {left:?}");
+}
+
+/// A stopped download's part and resume data are in the cache, not beside the destination.
+/// Resuming from that state finishes the file in the download folder and clears the cache.
+#[tokio::test]
+async fn a_paused_download_resumes_from_the_cache() {
+    let s = server("rate=1M").await;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let url = s.url("/gen/8M/cached.bin?seed=9");
+    let parsed: url::Url = url.parse().unwrap();
+    let opts = || Options {
+        mega_cache: Some(cache.path().to_owned()),
+        save_interval: std::time::Duration::from_millis(50),
+        ..fast_opts()
+    };
+    let dl = Download::start(
+        Request {
+            url: parsed.clone(),
+            headers: Default::default(),
+            dest: Destination::Dir(dir.path().to_owned()),
+        },
+        opts(),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let file = loop {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let snap = dl.snapshot();
+        if snap.downloaded >= (256 << 10)
+            && let Some(f) = snap.file.clone()
+        {
+            let slot = odm_engine::mega::cache_base(&parsed, &f, Some(cache.path()));
+            if odm_engine::state::state_path(&slot).exists() {
+                break f;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the partial never landed in the cache"
+        );
+    };
+    assert!(file.starts_with(dir.path()));
+    assert!(!odm_engine::state::state_path(&file).exists());
+    assert!(!odm_engine::naming::part_path(&file).exists());
+    let slot = odm_engine::mega::cache_base(&parsed, &file, Some(cache.path()));
+    let state = odm_engine::state::state_path(&slot);
+    assert!(odm_engine::naming::part_path(&slot).exists());
+    dl.cancel();
+    let _ = dl.wait().await;
+    s.set_faults(Faults::default());
+    let out = Download::resume(state.clone(), Default::default(), opts())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert!(out.path.starts_with(dir.path()));
+    let data = std::fs::read(&out.path).unwrap();
+    let mut want = vec![0; 8 << 20];
+    content::fill(9, 0, &mut want);
+    assert_eq!(data, want);
+    assert!(!state.exists());
+    assert!(!odm_engine::naming::part_path(&slot).exists());
+}
+
+/// A partial left beside the destination (a download from before the cache held every file)
+/// moves into the cache when it resumes, then the finished file moves into the download folder.
+#[tokio::test]
+async fn a_partial_beside_the_file_moves_into_the_cache() {
+    let s = server("rate=1M").await;
+    let (dir, state) = paused(&s, "/gen/8M/legacy.bin?seed=3").await;
+    let saved = odm_engine::state::ResumeState::load(&state).unwrap();
+    assert!(odm_engine::naming::part_path(&saved.dest).exists());
+    let cache = tempfile::tempdir().unwrap();
+    s.set_faults(Faults::default());
+    let out = Download::resume(
+        state.clone(),
+        Default::default(),
+        Options {
+            mega_cache: Some(cache.path().to_owned()),
+            ..fast_opts()
+        },
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    assert!(out.path.starts_with(dir.path()));
+    let data = std::fs::read(&out.path).unwrap();
+    let mut want = vec![0; 8 << 20];
+    content::fill(3, 0, &mut want);
+    assert_eq!(data, want);
+    assert!(!state.exists(), "the old state file is removed");
+    assert!(!odm_engine::naming::part_path(&saved.dest).exists());
+    assert!(!odm_engine::state::state_path(&out.path).exists());
+}
+
 #[tokio::test]
 async fn segmented_download_uses_many_connections() {
     let s = server("rate=4M").await;

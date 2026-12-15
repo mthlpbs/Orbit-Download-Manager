@@ -23,6 +23,8 @@ pub struct GalleryAdd {
     pub name: String,
     pub limit: Option<u64>,
     pub start_now: bool,
+    /// The proxy chosen in the new-download window. None: Options' proxy.
+    pub proxy: Option<crate::settings::NamedProxy>,
 }
 
 pub struct GalleryDialog {
@@ -39,6 +41,8 @@ pub struct GalleryDialog {
     helpers: Option<crate::helpers::Programs>,
     /// The helper as found (read again after an install or Helpers, not every frame).
     tool: Option<Option<odm_tools::Installed>>,
+    /// The proxy chosen in the new-download window, kept on the download.
+    proxy: Option<crate::settings::NamedProxy>,
 }
 
 fn tool() -> Option<odm_tools::Installed> {
@@ -61,7 +65,14 @@ impl GalleryDialog {
             asking: Default::default(),
             helpers: None,
             tool: None,
+            proxy: None,
         }
+    }
+
+    /// The proxy chosen with the page in the new-download window.
+    pub fn with_proxy(mut self, proxy: Option<crate::settings::NamedProxy>) -> Self {
+        self.proxy = proxy;
+        self
     }
 
     pub fn show(
@@ -120,6 +131,7 @@ impl GalleryDialog {
                     page,
                     limit: self.limit.trim().parse().ok().filter(|n| *n > 0),
                     start_now: self.start_now.unwrap_or(true),
+                    proxy: self.proxy.clone(),
                 })
             }
         }

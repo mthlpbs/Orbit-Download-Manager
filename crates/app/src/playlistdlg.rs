@@ -34,6 +34,8 @@ pub struct PlaylistAdd {
     pub start_now: bool,
     /// What the browser's request for the page carried, for each look-up.
     pub context: odm_ipc::Command,
+    /// The proxy chosen in the new-download window, kept on every video.
+    pub proxy: Option<crate::settings::NamedProxy>,
 }
 
 /// One of the qualities offered for a whole list (its videos aren't looked up one by one).
@@ -687,6 +689,7 @@ impl PlaylistView {
             category,
             start_now,
             context: context.clone(),
+            proxy: None,
         }
     }
 }

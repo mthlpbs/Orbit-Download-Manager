@@ -1428,7 +1428,8 @@ impl OptionsDialog {
             true,
         )
         .on_hover_text(tip);
-        group(ui, o, 21.0, 356.0, 380.0, 96.0, "MEGA download cache");
+        // i18n: Options → Downloads: the folder where partial files and resume data are kept
+        group(ui, o, 21.0, 356.0, 380.0, 96.0, "Download cache");
         let cache = crate::model::mega_cache_dir().map(|dir| dir.display().to_string());
         let (copy_x, copy_w) =
             winui::buttons_to_right(&p, 390.0, 0.0, &[("Copy path", 73.0)], 160.0)[0];
@@ -1465,7 +1466,8 @@ impl OptionsDialog {
             o.x + 30.0,
             o.y + 409.0,
             crate::i18n::t(
-                "MEGA keeps partial files and resume data here until\nverification. Regular downloads keep their partial files\nbeside the destination file.",
+                // i18n: Options → Downloads: partial files stay in the download cache until the file is complete
+                "Every download keeps its partial file and resume data\nhere until it is complete, then the file moves into the\ndownload folder.",
             ),
             LIGHT_TEXT(),
             o.x + 390.0,

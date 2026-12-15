@@ -5,6 +5,10 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+- The new-download window can use the app proxy, a direct connection, a saved proxy, or a proxy typed for that download. The choice is kept with the download.
+- Light and dark remain the two appearances.
+- Every download keeps its partial file and resume data in the download cache (the same folder MEGA uses). The finished file is moved into the download folder.
+
 ## [26.11.19] — 2026-11-19
 
 ### Desktop updates

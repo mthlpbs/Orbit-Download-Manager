@@ -88,7 +88,8 @@ pub const MAX_CONNECTIONS_UNLOCKED: u32 = 128;
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// MEGA partial files and resume metadata, kept outside the destination folder.
+    /// Partial files and resume data for every download, outside the destination folder
+    /// (the same folder MEGA uses). None: beside the destination, as before.
     pub mega_cache: Option<PathBuf>,
     /// Max simultaneous connections. IDM's default is 8 (notes/ENGINE.md §4). Read through
     /// [`Options::connections`], which keeps it in `1..=MAX_CONNECTIONS_UNLOCKED`.
@@ -2467,7 +2468,7 @@ async fn run_fresh(
         } else {
             (body, None)
         };
-    let (dest, _reservation, file) = open_destination(&req.dest, size, &opts, || {
+    let (dest, _reservation, file) = open_destination(&req.url, &req.dest, size, &opts, || {
         name_for(&head, sniffed, unlocked.as_ref(), &opts)
     })
     .await?;
@@ -2567,15 +2568,48 @@ async fn run_fresh(
     } else {
         single_stream(body, &file, shared, opts.global.as_deref(), cancel).await?
     };
-    verify_part(shared, &dest, checksum.as_ref()).await?;
-    finish(shared, file, &dest, size, stamp, replaces(&req.dest, &opts))
+    let slot = work_base(&req.url, &dest, &opts);
+    verify_part(shared, &slot, checksum.as_ref()).await?;
+    finish(
+        shared,
+        file,
+        &dest,
+        &slot,
+        size,
+        stamp,
+        replaces(&req.dest, &opts),
+    )
+}
+
+/// Where the part file and resume state live. With [`Options::mega_cache`], that is the
+/// shared download cache (one slot per final path). Without it, beside the destination.
+fn work_base(url: &Url, dest: &Path, opts: &Options) -> PathBuf {
+    if opts.mega_cache.is_some() {
+        crate::mega::cache_base(url, dest, opts.mega_cache.as_deref())
+    } else {
+        dest.to_owned()
+    }
+}
+
+/// The cache slot for `dest`, its folder made when the slot is not the destination itself.
+fn part_slot(url: &Url, dest: &Path, opts: &Options) -> Result<PathBuf, Error> {
+    let slot = work_base(url, dest, opts);
+    if slot != dest
+        && let Some(parent) = slot.parent()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|_| Error::DestinationUnavailable(parent.to_owned()))?;
+    }
+    Ok(slot)
 }
 
 /// Prepare the destination of a new download of `size` bytes (if known), named `name()` in a
 /// chosen folder: the folder exists, the file fits on the drive, the name is reserved in this
 /// process, and the part file is created (exclusively, for a chosen folder: another program
-/// may have taken the name meanwhile) at its full size, and shown to `opts.on_file_created`.
+/// may have taken the name meanwhile) at its full size, in the download cache when one is
+/// set, and shown to `opts.on_file_created`.
 async fn open_destination(
+    url: &Url,
     dest: &Destination,
     size: Option<u64>,
     opts: &Options,
@@ -2599,12 +2633,13 @@ async fn open_destination(
     let (dest, reservation, file) = match dest {
         Destination::File(p) => {
             let r = naming::reserve(p).ok_or_else(|| Error::InUse(p.clone()))?;
+            let slot = part_slot(url, p, opts)?;
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .open(naming::part_path(p))?;
+                .open(naming::part_path(&slot))?;
             (p.clone(), r, file)
         }
         Destination::Dir(dir) => {
@@ -2612,18 +2647,29 @@ async fn open_destination(
             // Shortened to fit Windows' path limit; a folder too deep for any name is an error.
             let name =
                 naming::fit_name(dir, &name).ok_or_else(|| Error::PathTooLong(dir.join(&name)))?;
-            claim_free(dir, &name, false)?
+            claim_free(url, dir, &name, false, opts)?
         }
         Destination::Free(p) => {
             let dir = p.parent().unwrap_or(Path::new(""));
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            claim_free(dir, &name, opts.replace_existing)?
+            claim_free(url, dir, &name, opts.replace_existing, opts)?
         }
     };
+    let slot = part_slot(url, &dest, opts)?;
+    // The cache's disk as well as the download folder's: a full cache fails before any byte.
+    if slot != dest
+        && let Some(size) = size
+        && let Some(parent) = slot.parent()
+        && let Some(volume) = disk::probe(parent.to_owned()).await
+        && let Err(e) = disk::check(&volume, size)
+    {
+        let _ = std::fs::remove_file(naming::part_path(&slot));
+        return Err(e.into());
+    }
     // Before any data: a mark the hook sets (Mark of the Web, quarantine) is on the file from
     // its first byte, and the final rename keeps it.
     if let Some(hook) = &opts.on_file_created {
-        (hook.0)(&naming::part_path(&dest));
+        (hook.0)(&naming::part_path(&slot));
     }
     if let Some(size) = size {
         // Sparse first: writes far into a merely extended file make NTFS zero-fill up to them.
@@ -2639,31 +2685,42 @@ async fn open_destination(
 /// there to be replaced doesn't count: `naming::replacing_path`): reserved in this process, its
 /// part file created exclusively (another program may take the name meanwhile).
 fn claim_free(
+    url: &Url,
     dir: &Path,
     name: &str,
     replace: bool,
+    opts: &Options,
 ) -> Result<(PathBuf, naming::Reservation, File), Error> {
     let mut attempt = 0;
+    // A cache slot left from an earlier try is not a file beside the destination, so the name
+    // still looks free. Holding its reservation makes the next name search skip it.
+    let mut held = Vec::new();
     loop {
-        let dest = if replace {
+        let dest = if replace && held.is_empty() {
             naming::replacing_path(dir, name)
         } else {
             naming::unique_path(dir, name)
         };
         if let Some(r) = naming::reserve(&dest) {
+            let slot = part_slot(url, &dest, opts)?;
             // Read too: reconnecting connections re-read their last bytes (overlap check).
             match std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create_new(true)
-                .open(naming::part_path(&dest))
+                .open(naming::part_path(&slot))
             {
                 Ok(file) => return Ok((dest, r, file)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
+                    held.push(r);
+                }
                 Err(e) => return Err(e.into()),
             }
         }
         attempt += 1;
+        if attempt > 100 {
+            return Err(Error::InUse(dir.join(name)));
+        }
     }
 }
 
@@ -2714,8 +2771,10 @@ async fn run_fresh_ftp(
         ..Validators::default()
     };
     let stamp = opts.server_time.then_some(facts.modified).flatten();
-    let (dest, _reservation, file) =
-        open_destination(&req.dest, size, &opts, || naming::file_name(None, &req.url)).await?;
+    let (dest, _reservation, file) = open_destination(&req.url, &req.dest, size, &opts, || {
+        naming::file_name(None, &req.url)
+    })
+    .await?;
     downloading(shared, &dest, size, ranges);
     let file = Arc::new(file);
     let first = Body::Ftp(first);
@@ -2777,8 +2836,17 @@ async fn run_fresh_ftp(
     } else {
         single_stream(first, &file, shared, opts.global.as_deref(), cancel).await?
     };
-    verify_part(shared, &dest, opts.checksum.as_ref()).await?;
-    finish(shared, file, &dest, size, stamp, replaces(&req.dest, &opts))
+    let slot = work_base(&req.url, &dest, &opts);
+    verify_part(shared, &slot, opts.checksum.as_ref()).await?;
+    finish(
+        shared,
+        file,
+        &dest,
+        &slot,
+        size,
+        stamp,
+        replaces(&req.dest, &opts),
+    )
 }
 
 async fn run_resume(
@@ -2810,21 +2878,31 @@ async fn run_resume(
         opts = speaking_own(&opts, own);
     }
     shared.limiter.set(opts.speed_limit);
-    let bad = |what: &str| Error::BadState(format!("{}: {what}", state_file.display()));
-    if state_file != state_path(&saved.dest) {
-        return Err(bad("does not belong to the file it names"));
+    let mut state_file = state_file;
+    if !state_belongs(&state_file, &saved.url, &saved.dest, &opts) {
+        return Err(Error::BadState(format!(
+            "{}: does not belong to the file it names",
+            state_file.display()
+        )));
     }
+    // A partial left beside the destination moves into the download cache, then resumes there.
+    state_file = adopt_cache(&state_file, &saved, &opts)?;
     // Stopped a moment ago and still saving (#1328): it goes on from the state saved last.
     let saved = match after_settling(&Destination::File(saved.dest.clone()), &cancel).await? {
         true => ResumeState::load(&state_file).map_err(Error::BadState)?,
         false => saved,
     };
-    if state_file != state_path(&saved.dest) {
-        return Err(bad("does not belong to the file it names"));
+    if !state_belongs(&state_file, &saved.url, &saved.dest, &opts) {
+        return Err(Error::BadState(format!(
+            "{}: does not belong to the file it names",
+            state_file.display()
+        )));
     }
+    let bad = |what: &str| Error::BadState(format!("{}: {what}", state_file.display()));
     let _reservation =
         naming::reserve(&saved.dest).ok_or_else(|| Error::InUse(saved.dest.clone()))?;
-    let part = naming::part_path(&saved.dest);
+    let slot = work_base(&saved.url, &saved.dest, &opts);
+    let part = naming::part_path(&slot);
     // A crash between the final rename and removing the state file: the download is complete.
     if !part.exists() && std::fs::metadata(&saved.dest).is_ok_and(|m| m.len() == saved.size) {
         let _ = std::fs::remove_file(&state_file);
@@ -2994,8 +3072,45 @@ async fn run_resume(
         .flatten()
         .and_then(|lm| httpdate::parse_http_date(&lm).ok());
     segmented(ctx, saved, None).await?;
-    verify_part(&shared, &dest, checksum.as_ref()).await?;
-    finish(&shared, file, &dest, size, stamp, replace)
+    verify_part(&shared, &slot, checksum.as_ref()).await?;
+    finish(&shared, file, &dest, &slot, size, stamp, replace)
+}
+
+/// `state_file` is this download's resume data: in the cache, or still beside the destination
+/// from a download that started before the cache held every file.
+fn state_belongs(state_file: &Path, url: &Url, dest: &Path, opts: &Options) -> bool {
+    let slot = work_base(url, dest, opts);
+    state_file == state_path(&slot) || state_file == state_path(dest)
+}
+
+/// Move a resume state and part file that still sit beside `saved.dest` into the download cache.
+/// Already in the cache, or no cache: the path is unchanged.
+fn adopt_cache(state_file: &Path, saved: &ResumeState, opts: &Options) -> Result<PathBuf, Error> {
+    let slot = work_base(&saved.url, &saved.dest, opts);
+    let cached = state_path(&slot);
+    if opts.mega_cache.is_none() || state_file == cached {
+        return Ok(state_file.to_owned());
+    }
+    if let Some(parent) = slot.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|_| Error::DestinationUnavailable(parent.to_owned()))?;
+    }
+    let legacy_part = naming::part_path(&saved.dest);
+    let target = naming::part_path(&slot);
+    if legacy_part.exists() && !target.exists() {
+        match std::fs::rename(&legacy_part, &target) {
+            Ok(()) => {}
+            Err(_) => {
+                std::fs::copy(&legacy_part, &target)?;
+                let _ = std::fs::remove_file(&legacy_part);
+            }
+        }
+    }
+    saved
+        .write(&cached)
+        .map_err(|e| Error::BadState(e.to_string()))?;
+    let _ = std::fs::remove_file(state_file);
+    Ok(cached)
 }
 
 /// Follow the original address again (with its own headers, and a POST download's body) as the
@@ -3058,7 +3173,7 @@ async fn refresh_final_url(
 /// whole). No hash, nothing to do.
 async fn verify_part(
     shared: &Shared,
-    dest: &Path,
+    slot: &Path,
     hash: Option<&crate::verify::Hash>,
 ) -> Result<(), Error> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -3068,7 +3183,7 @@ async fn verify_part(
     };
     shared.set_state(State::Verifying);
     let _slot = SLOTS.acquire().await.map_err(|_| Error::Cancelled)?;
-    let part = naming::part_path(dest);
+    let part = naming::part_path(slot);
     let algo = hash.algo;
     // Counted as it reads (#736): the progress window and the list show how far it is.
     let checked = shared.checked.clone();
@@ -3091,6 +3206,7 @@ fn finish(
     shared: &Shared,
     file: Arc<File>,
     dest: &Path,
+    slot: &Path,
     size: u64,
     stamp: Option<std::time::SystemTime>,
     replace: bool,
@@ -3115,7 +3231,9 @@ fn finish(
         let _ = file.set_times(times);
     }
     drop(file);
-    let part = naming::part_path(dest);
+    // The part lives in the download cache when one is set, and moves into the download folder
+    // only once every byte is in.
+    let part = naming::part_path(slot);
     let original = dest;
     let numbered = || {
         let dir = original.parent().unwrap_or(Path::new("."));
@@ -3126,10 +3244,16 @@ fn finish(
         naming::unique_path(dir, name)
     };
     // Antivirus scanners and indexers briefly lock new files on Windows: retry the rename.
-    let rename = |to: &Path| {
-        craft_atomic::retry_rename(craft_atomic::RenameRetry::platform(), || {
+    // A cache on another volume cannot be renamed across: the finished file is copied, then
+    // the cache copy is removed.
+    let rename = |to: &Path| -> io::Result<()> {
+        match craft_atomic::retry_rename(craft_atomic::RenameRetry::platform(), || {
             std::fs::rename(&part, to)
-        })
+        }) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_across(&part, to),
+            Err(e) => Err(e),
+        }
     };
     let dest = match final_place(dest, replace) {
         Final::Free => {
@@ -3163,9 +3287,54 @@ fn finish(
             other
         }
     };
-    // Only now is the resume state obsolete.
-    let _ = std::fs::remove_file(state_path(original));
+    // Only now is the resume state obsolete (the cache's, and a copy left beside the file).
+    let _ = std::fs::remove_file(state_path(slot));
+    if slot != original {
+        let _ = std::fs::remove_file(state_path(original));
+    }
     Ok(Outcome { path: dest, size })
+}
+
+/// Copy a finished part onto another volume, through a staging file in the destination's
+/// folder, then remove the cache copy. The destination appears only after the copy is complete.
+fn copy_across(part: &Path, to: &Path) -> io::Result<()> {
+    use std::io::{Read, Write};
+    let dir = to.parent().unwrap_or(Path::new("."));
+    let stage = dir.join(format!(
+        ".orbit-complete-{}-{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let copy = (|| -> io::Result<()> {
+        let mut input = File::open(part)?;
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stage)?;
+        let mut buffer = vec![0u8; 1 << 20];
+        loop {
+            let n = input.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            output.write_all(&buffer[..n])?;
+        }
+        output.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = copy {
+        let _ = std::fs::remove_file(&stage);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&stage, to) {
+        let _ = std::fs::remove_file(&stage);
+        return Err(e);
+    }
+    std::fs::remove_file(part)?;
+    Ok(())
 }
 
 /// Whether a new download to `dest` may replace the file at its place
@@ -3204,7 +3373,7 @@ async fn segmented(
     mut saved: ResumeState,
     first: Option<(Body, Option<u64>)>,
 ) -> Result<(), Error> {
-    let path = state_path(&saved.dest);
+    let path = state_path(&work_base(&saved.url, &saved.dest, &ctx.opts));
     let dest = saved.dest.clone();
     let mut synced = Synced {
         at: std::time::Instant::now(),
