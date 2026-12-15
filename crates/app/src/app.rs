@@ -303,6 +303,29 @@ fn kept_lookup(
     })
 }
 
+/// The download cache's part and resume file, plus `extra` (a video's leftovers). Only files
+/// that are there: a download with nothing in the cache adds nothing.
+fn cache_leftovers(
+    url: &url::Url,
+    dest: &std::path::Path,
+    extra: Option<crate::deleter::Later>,
+) -> Option<crate::deleter::Later> {
+    let cache = model::mega_cache_dir();
+    let base = odm_engine::mega::cache_base(url, dest, cache.as_deref());
+    Some(Box::new(move || {
+        let mut files = extra.as_ref().map(|find| find()).unwrap_or_default();
+        for path in [
+            odm_engine::state::state_path(&base),
+            odm_engine::naming::part_path(&base),
+        ] {
+            if path.exists() {
+                files.push(path);
+            }
+        }
+        files
+    }))
+}
+
 /// What replacing download `id` takes from the disk; None when it isn't in `items` or runs (it
 /// is left alone, the new copy then gets a numbered name). Its finished file, state and part
 /// file, as for any download; with `yt_dlp` (Options' overwrite, chosen: never #342's automatic
@@ -321,18 +344,7 @@ fn replaced(items: &[Item], id: u64, yt_dlp: bool) -> Option<crate::deleter::Doo
         .then(|| LeftoverSearch::of(items, id, true))
         .flatten()
         .map(|s| Box::new(move || s.find()) as crate::deleter::Later);
-    let later = if odm_engine::mega::is_mega(&item.url) {
-        let cache = model::mega_cache_dir();
-        let base = odm_engine::mega::cache_base(&item.url, &item.dest, cache.as_deref());
-        Some(Box::new(move || {
-            vec![
-                odm_engine::state::state_path(&base),
-                odm_engine::naming::part_path(&base),
-            ]
-        }) as crate::deleter::Later)
-    } else {
-        later
-    };
+    let later = cache_leftovers(&item.url, &item.dest, later);
     let others = items
         .iter()
         .filter(|i| i.id != id)
@@ -2640,6 +2652,7 @@ impl App {
         self.set_direct(id, fi.direct);
         self.number_at_start(id);
         if let Some(item) = self.item(id) {
+            item.own_proxy.clone_from(&fi.proxy);
             item.replace_file = fi.replaces();
         }
         self.selection.set(id);
@@ -3746,7 +3759,16 @@ impl App {
                 self.start(id, true);
             }
         } else {
-            self.open_file_info(dialogs::NewUrl { url, login: None }, cmd, ctx);
+            self.open_file_info(
+                dialogs::NewUrl {
+                    url,
+                    login: None,
+                    proxy: None,
+                    remember_proxy: false,
+                },
+                cmd,
+                ctx,
+            );
         }
     }
 
@@ -3896,7 +3918,6 @@ impl App {
         let cached: std::collections::HashMap<PathBuf, PathBuf> = self
             .items
             .iter()
-            .filter(|i| odm_engine::mega::is_mega(&i.url))
             .map(|i| {
                 (
                     i.dest.clone(),
@@ -4110,20 +4131,26 @@ impl App {
         if !fresh && !self.claim_place(id, show) {
             return;
         }
-        let Some((url, login, context, own_limit, checksum, direct)) = self.item(id).map(|i| {
-            (
-                i.url.clone(),
-                i.login.clone(),
-                i.context.clone(),
-                i.own_limit,
-                i.checksum.clone(),
-                i.direct,
-            )
-        }) else {
+        let Some((url, login, context, own_limit, checksum, direct, own_proxy)) =
+            self.item(id).map(|i| {
+                (
+                    i.url.clone(),
+                    i.login.clone(),
+                    i.context.clone(),
+                    i.own_limit,
+                    i.checksum.clone(),
+                    i.direct,
+                    i.own_proxy.clone(),
+                )
+            })
+        else {
             return;
         };
         // The browser's proxy needs its VPN extension's own login (#42): said, never bypassed.
-        if let Some(why) = self.settings.browser_proxy_refused(&context) {
+        // A proxy chosen for this download is the one that is used.
+        if own_proxy.is_none()
+            && let Some(why) = self.settings.browser_proxy_refused(&context)
+        {
             if let Some(item) = self.item(id) {
                 item.status = Status::Error;
                 item.error = Some(why);
@@ -4136,6 +4163,9 @@ impl App {
         }
         let RequestParts { headers, mut opts } =
             self.request_parts(&url, login.as_ref(), &context, direct);
+        if let Some(p) = &own_proxy {
+            opts.proxy = p.engine();
+        }
         // Download File Info's open answer for it, if it has one (#28); used once.
         let kept = self.kept_answers.remove(&id);
         // The file's own remembered limit, else the Speed Limiter's.
@@ -4185,7 +4215,7 @@ impl App {
             // starting over would overwrite it, and that is only ever the user's choice. Nothing
             // to resume: from the start (a missing folder is made by the engine; a removed drive
             // is reported without touching the progress shown for the data on it).
-            let state = state_path(&item.dest);
+            let state = model::download_state_file(&item.url, &item.dest);
             Download::resume_or_start(state, request, opts, kept, item.downloaded)
         };
         item.note(if item.downloaded > 0 || (resumes && !fresh) {
@@ -4462,18 +4492,7 @@ impl App {
             // is said if it can't go (open in a player); the row leaves the list all the same.
             let later = LeftoverSearch::of(&self.items, id, false)
                 .map(|s| Box::new(move || s.find()) as crate::deleter::Later);
-            let later = if odm_engine::mega::is_mega(&i.url) {
-                let cache = model::mega_cache_dir();
-                let base = odm_engine::mega::cache_base(&i.url, &i.dest, cache.as_deref());
-                Some(Box::new(move || {
-                    vec![
-                        odm_engine::state::state_path(&base),
-                        odm_engine::naming::part_path(&base),
-                    ]
-                }) as crate::deleter::Later)
-            } else {
-                later
-            };
+            let later = cache_leftovers(&i.url, &i.dest, later);
             doomed = Some(crate::deleter::Doomed::new(
                 i.file_name.clone(),
                 i.dest.clone(),
@@ -5191,8 +5210,15 @@ impl App {
                                 .as_deref()
                                 .and_then(|url| url::Url::parse(url).ok())
                             {
-                                self.review_file_info
-                                    .push_back((dialogs::NewUrl { url, login: None }, offer));
+                                self.review_file_info.push_back((
+                                    dialogs::NewUrl {
+                                        url,
+                                        login: None,
+                                        proxy: None,
+                                        remember_proxy: false,
+                                    },
+                                    offer,
+                                ));
                             }
                         }
                         Outcome::Done(crate::freshlink::WrongLink::Retry) => {
@@ -5353,18 +5379,11 @@ impl App {
         else {
             return;
         };
-        let cache_root = model::mega_cache_dir();
         let state = self
             .items
             .iter()
-            .find(|i| i.id == id && odm_engine::mega::is_mega(&i.url))
-            .map(|i| {
-                odm_engine::state::state_path(&odm_engine::mega::cache_base(
-                    &i.url,
-                    &place,
-                    cache_root.as_deref(),
-                ))
-            })
+            .find(|i| i.id == id)
+            .map(|i| model::download_state_file(&i.url, &place))
             .unwrap_or_else(|| odm_engine::state::state_path(&place));
 
         self.deleter.rewrite(&place, move || {
@@ -5925,6 +5944,7 @@ impl App {
                     preloaded,
                     named: false,
                     duration: crate::videodlg::whole_seconds(video.duration),
+                    proxy: None,
                 })
             }
             .await;
@@ -5989,6 +6009,7 @@ impl App {
             // fresh: one queued for later, or added on a duplicate question answered late,
             // starts with a look-up of its own (the links will have expired).
             item.preloaded = kept_lookup(add.preloaded, goes, Instant::now());
+            item.own_proxy.clone_from(&add.proxy);
             // Named before its folder was looked at: numbered on there (`video_place`).
             item.number_at_start = true;
         }
@@ -6125,6 +6146,7 @@ impl App {
                     named: false,
                     duration: None,
                 });
+                item.own_proxy.clone_from(&add.proxy);
                 item.number_at_start = true;
             }
             ids.push(id);
@@ -6186,6 +6208,9 @@ impl App {
         let one_file = self.helper_limits(id).0;
         let engine = self.items.iter().find(|i| i.id == id).map(|i| {
             let mut opts = self.request_parts(&i.url, None, &i.context, true).opts;
+            if let Some(p) = &i.own_proxy {
+                opts.proxy = p.engine();
+            }
             opts.speed_limit = one_file;
             odm_tools::streams::Engine {
                 handle: self.rt.clone(),
@@ -6301,6 +6326,7 @@ impl App {
             item.file_name = add.name;
             item.gallery = Some(model::GallerySpec { limit: add.limit });
             item.preexisting_folder = preexisting;
+            item.own_proxy = add.proxy;
         }
         self.selection.set(id);
         if add.start_now {
@@ -6323,6 +6349,9 @@ impl App {
         let one_file = self.helper_limits(id).0;
         let engine = self.items.iter().find(|i| i.id == id).map(|i| {
             let mut opts = self.request_parts(&i.url, None, &i.context, true).opts;
+            if let Some(p) = &i.own_proxy {
+                opts.proxy = p.engine();
+            }
             opts.speed_limit = one_file;
             odm_tools::streams::Engine {
                 handle: self.rt.clone(),
@@ -10645,7 +10674,10 @@ impl App {
             return;
         }
         let direct = crate::debrid::browser_started(&context);
-        let request = self.request_parts(&new.url, new.login.as_ref(), &context, direct);
+        let mut request = self.request_parts(&new.url, new.login.as_ref(), &context, direct);
+        if let Some(p) = &new.proxy {
+            request.opts.proxy = p.engine();
+        }
         let mut fi = FileInfo::new(
             new,
             context,
@@ -10890,6 +10922,8 @@ impl App {
                     Pending::Url(dialogs::NewUrl {
                         url: new.url.clone(),
                         login: new.login.clone(),
+                        proxy: new.proxy.clone(),
+                        remember_proxy: false,
                     })
                 }) {
                     self.open_file_info(new, Default::default(), ctx);
@@ -12013,10 +12047,16 @@ impl App {
             }
         }
         if let Some(d) = &mut self.add_url {
-            let out = d.show(ctx, |url| self.settings.site_login(url));
+            let saved = self.settings.proxies.clone();
+            let out = d.show(ctx, |url| self.settings.site_login(url), &saved);
             // Every address that goes on is remembered for the Address drop list.
             if let Outcome::Done(new) = &out {
                 crate::settings::remember(&mut self.settings.url_history, new.url.as_str());
+                if new.remember_proxy
+                    && let Some(p) = &new.proxy
+                {
+                    self.settings.remember_proxy(p.clone());
+                }
                 self.dirty = true;
             }
             match out {
@@ -12039,12 +12079,15 @@ impl App {
                 // A .torrent's address (#39): Add torrent fetches it and shows what it holds.
                 Outcome::Done(new) if crate::torrents::is_torrent_url(&new.url, None, None) => {
                     self.add_url = None;
-                    let parts = self.request_parts(
+                    let mut parts = self.request_parts(
                         &new.url,
                         new.login.as_ref(),
                         &Default::default(),
                         false,
                     );
+                    if let Some(p) = &new.proxy {
+                        parts.opts.proxy = p.engine();
+                    }
                     let remote = crate::torrents::Remote {
                         url: new.url.clone(),
                         parts,
@@ -12054,8 +12097,10 @@ impl App {
                 // A video's page, not a file (YouTube, Vimeo…): the video window looks it up.
                 Outcome::Done(new) if odm_tools::pages::is_video_page(&new.url) => {
                     self.add_url = None;
-                    self.video_dlg =
-                        Some(self.video_dialog(Some((new.url.as_str(), Default::default()))));
+                    self.video_dlg = Some(
+                        self.video_dialog(Some((new.url.as_str(), Default::default())))
+                            .with_proxy(new.proxy.clone()),
+                    );
                 }
                 // An image gallery's page (Wikimedia Commons, Flickr…): gallery-dl (#58).
                 Outcome::Done(new) if odm_tools::pages::is_gallery_page(&new.url) => {
@@ -12063,8 +12108,10 @@ impl App {
                     let dir = self
                         .settings
                         .category_dir(Category::General, &self.downloads);
-                    self.gallery_dlg =
-                        Some(crate::gallerydlg::GalleryDialog::new(dir, new.url.as_str()));
+                    self.gallery_dlg = Some(
+                        crate::gallerydlg::GalleryDialog::new(dir, new.url.as_str())
+                            .with_proxy(new.proxy.clone()),
+                    );
                 }
                 Outcome::Done(new) => {
                     self.add_url = None;
@@ -12073,6 +12120,8 @@ impl App {
                         Pending::Url(dialogs::NewUrl {
                             url: new.url.clone(),
                             login: new.login.clone(),
+                            proxy: new.proxy.clone(),
+                            remember_proxy: false,
                         })
                     }) {
                         self.open_file_info(new, Default::default(), ctx);
@@ -13834,6 +13883,7 @@ mod duplicate_tests {
             }),
             named: false,
             duration: None,
+            proxy: None,
         }
     }
 
@@ -15549,6 +15599,7 @@ mod start_disk_tests {
             preloaded: None,
             named: false,
             duration: None,
+            proxy: None,
         }
     }
 
@@ -15956,6 +16007,7 @@ mod start_disk_tests {
             category: Category::Video,
             start_now: false,
             context: Default::default(),
+            proxy: None,
         });
         let names: Vec<&str> = app.items.iter().map(|i| i.file_name.as_str()).collect();
         assert_eq!(names, ["Talk.mp4", "Talk (1).mp4"]);

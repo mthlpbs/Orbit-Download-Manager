@@ -399,9 +399,23 @@ pub fn default_downloads<'a>(
         .unwrap_or(std::borrow::Cow::Borrowed(downloads))
 }
 
-/// The folder for MEGA partial files and resume data in the active Orbit profile.
+/// The folder for every download's partial files and resume data in the active Orbit profile.
+/// MEGA used it first; other downloads use the same folder and move the finished file out.
 pub fn mega_cache_dir() -> Option<PathBuf> {
     odm_ipc::data_dir().map(|dir| dir.join("cache").join("downloads"))
+}
+
+/// The resume file a download is read from: the cache when it is there, otherwise the copy
+/// still beside the destination. A download that has neither yet is recorded in the cache.
+pub fn download_state_file(url: &url::Url, dest: &Path) -> PathBuf {
+    let cache = mega_cache_dir();
+    let cached =
+        odm_engine::state::state_path(&odm_engine::mega::cache_base(url, dest, cache.as_deref()));
+    if cached.exists() {
+        return cached;
+    }
+    let legacy = odm_engine::state::state_path(dest);
+    if legacy.exists() { legacy } else { cached }
 }
 
 /// The name a download from `context` has before its server answers, when nobody named it: the
@@ -522,6 +536,10 @@ pub struct Item {
     /// the file). Kept, so a download goes the same way after a restart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub direct: bool,
+    /// This download's own proxy, chosen in the new-download window. None: Options' proxy
+    /// (and the browser's, when that is on). A direct choice is `kind` "direct".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_proxy: Option<crate::settings::NamedProxy>,
     /// A torrent through a debrid account (#44): its `url` is the magnet link, `dest` its folder
     /// (or its one file, once known).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1227,6 +1245,7 @@ impl Item {
             group: None,
             server: None,
             direct: false,
+            own_proxy: None,
             remote: None,
             rename_on_complete: None,
             preexisting_folder: false,
@@ -1254,19 +1273,18 @@ impl Item {
     /// holds what it held at its last save, often nothing. As read beside the window at start
     /// while that holds (`state_here`), else from the disk.
     pub fn owns_resume_state(&self) -> bool {
-        if odm_engine::mega::is_mega(&self.url) {
-            let cache = mega_cache_dir();
-            let base = odm_engine::mega::cache_base(&self.url, &self.dest, cache.as_deref());
-            return odm_engine::state::ResumeState::load(&odm_engine::state::state_path(&base))
-                .is_ok_and(|s| s.url == self.url);
+        let state = download_state_file(&self.url, &self.dest);
+        if odm_engine::state::ResumeState::load(&state).is_ok_and(|s| s.url == self.url) {
+            return true;
         }
         if let Some((at, here)) = &self.state_here
             && *at == self.dest
         {
             return *here;
         }
-        let state = odm_engine::state::state_path(&self.dest);
-        odm_engine::state::ResumeState::load(&state).is_ok_and(|s| s.url == self.url)
+        let legacy = odm_engine::state::state_path(&self.dest);
+        legacy != state
+            && odm_engine::state::ResumeState::load(&legacy).is_ok_and(|s| s.url == self.url)
     }
 
     /// Whether this row has its place on the disk: running, part-way (its pieces and resume

@@ -771,7 +771,7 @@ pub fn dialog_size(b: u64) -> String {
     model::size(b).replacen(' ', "  ", 1)
 }
 
-// ---- Enter new address to download (client 560 × 93) ---------------------------------------
+// ---- New download (client 560 × 320) -------------------------------------------------------
 
 #[derive(Default)]
 pub struct AddUrl {
@@ -789,11 +789,28 @@ pub struct AddUrl {
     filled: Option<(String, String)>,
     /// The clipboard's link, read off the window's thread (#661).
     clip: crate::clipboard::Prefill,
+    /// 0 the app's proxy, 1 a direct connection, then each saved proxy, then another proxy.
+    proxy_pick: usize,
+    /// The pick whose fields are showing, so a change fills them once.
+    proxy_shown: usize,
+    proxy_open: bool,
+    kind_open: bool,
+    proxy_kind: String,
+    proxy_host: String,
+    proxy_port: String,
+    proxy_user: String,
+    proxy_pass: String,
+    proxy_name: String,
+    remember_proxy: bool,
 }
 
 pub struct NewUrl {
     pub url: Url,
     pub login: Option<(String, String)>,
+    /// None: Options' proxy. Some: this download's own (`kind` "direct": no proxy).
+    pub proxy: Option<crate::settings::NamedProxy>,
+    /// Save `proxy` into the new-download window's list (a proxy typed here).
+    pub remember_proxy: bool,
 }
 
 impl AddUrl {
@@ -869,20 +886,118 @@ impl AddUrl {
         (self.auth && self.filled.as_ref() != Some(&own)).then_some(own)
     }
 
+    const PROXY_KINDS: [&str; 3] = ["http", "https", "socks5"];
+
+    fn proxy_kind_label(kind: &str) -> String {
+        match kind {
+            // i18n: a proxy's kind in the new-download window (HTTPS)
+            "https" => crate::i18n::t("HTTPS"),
+            // i18n: a proxy's kind in the new-download window (SOCKS5)
+            "socks5" => crate::i18n::t("SOCKS5"),
+            // i18n: a proxy's kind in the new-download window (HTTP)
+            _ => crate::i18n::t("HTTP"),
+        }
+        .to_owned()
+    }
+
+    fn sync_proxy_fields(&mut self, proxies: &[crate::settings::NamedProxy]) {
+        let another = 2 + proxies.len();
+        if self.proxy_pick > another {
+            self.proxy_pick = 0;
+        }
+        if self.proxy_pick == self.proxy_shown {
+            return;
+        }
+        self.proxy_shown = self.proxy_pick;
+        self.kind_open = false;
+        let clear = |dlg: &mut Self| {
+            dlg.proxy_kind.clear();
+            dlg.proxy_host.clear();
+            dlg.proxy_port.clear();
+            dlg.proxy_user.clear();
+            dlg.proxy_pass.clear();
+            dlg.proxy_name.clear();
+            dlg.remember_proxy = false;
+        };
+        if self.proxy_pick == 0 || self.proxy_pick == 1 {
+            clear(self);
+            return;
+        }
+        if self.proxy_pick == another {
+            self.proxy_kind = "http".into();
+            self.proxy_host.clear();
+            self.proxy_port.clear();
+            self.proxy_user.clear();
+            self.proxy_pass.clear();
+            self.proxy_name.clear();
+            self.remember_proxy = false;
+            return;
+        }
+        if let Some(p) = proxies.get(self.proxy_pick - 2) {
+            self.proxy_kind.clone_from(&p.kind);
+            self.proxy_host.clone_from(&p.host);
+            self.proxy_port.clone_from(&p.port);
+            self.proxy_user.clone_from(&p.user);
+            self.proxy_pass.clone_from(&p.pass);
+            self.proxy_name.clone_from(&p.name);
+            self.remember_proxy = false;
+        }
+    }
+
+    fn typed_proxy(&self) -> crate::settings::NamedProxy {
+        let kind = if Self::PROXY_KINDS.contains(&self.proxy_kind.as_str()) {
+            self.proxy_kind.clone()
+        } else {
+            "http".into()
+        };
+        crate::settings::NamedProxy {
+            name: self.proxy_name.trim().to_owned(),
+            kind,
+            host: self.proxy_host.trim().to_owned(),
+            port: self.proxy_port.trim().to_owned(),
+            user: self.proxy_user.clone(),
+            pass: self.proxy_pass.clone(),
+        }
+    }
+
+    /// The proxy OK hands on, and whether to save a proxy typed here.
+    fn chosen_proxy(
+        &self,
+        proxies: &[crate::settings::NamedProxy],
+    ) -> Result<(Option<crate::settings::NamedProxy>, bool), ()> {
+        let another = 2 + proxies.len();
+        match self.proxy_pick {
+            0 => Ok((None, false)),
+            1 => Ok((Some(crate::settings::NamedProxy::direct()), false)),
+            i if i == another => {
+                let proxy = self.typed_proxy();
+                if proxy.host.is_empty() {
+                    Err(())
+                } else {
+                    Ok((Some(proxy), self.remember_proxy))
+                }
+            }
+            i => Ok((proxies.get(i.saturating_sub(2)).cloned(), false)),
+        }
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         site_login: impl Fn(&Url) -> Option<(String, String)>,
+        proxies: &[crate::settings::NamedProxy],
     ) -> Outcome<NewUrl> {
         if let Some(clip) = self.clip.take() {
             self.fill_from_clipboard(&clip);
         }
         self.follow_site_login(site_login);
+        self.sync_proxy_fields(proxies);
+        // i18n: the new-download window's title
         window(
             ctx,
             "add-url",
             "Enter new address to download",
-            [560.0, 93.0],
+            [560.0, 320.0],
             false,
             winui::BG(),
             |ui, o| {
@@ -890,27 +1005,28 @@ impl AddUrl {
                 // i18n: noun: the web address (URL)
                 winui::text(
                     &p,
-                    o.x + 12.0,
-                    o.y + 25.0,
+                    o.x + 16.0,
+                    o.y + 22.0,
                     crate::i18n::t("Address"),
                     winui::TEXT(),
                 );
-                let addr_rc = r(o, 68.0, 11.0, 396.0, 21.0);
+                let addr_rc = r(o, 16.0, 30.0, 528.0, 26.0);
                 let addr = winui::combo_edit(ui, addr_rc, &mut self.address);
-                // An error about the address goes once it is edited.
                 if addr.changed() {
                     self.error = None;
                 }
                 if ui.memory(|m| m.focused().is_none()) {
                     addr.request_focus();
                 }
-                // The arrow: the addresses entered before.
                 if winui::combo_arrow(ui, addr_rc, "add-url", self.list_open).clicked()
                     || winui::combo_keys(ui, &addr)
                 {
                     self.list_open = !self.list_open;
+                    if self.list_open {
+                        self.proxy_open = false;
+                        self.kind_open = false;
+                    }
                 }
-                // Up / Down step through the addresses entered before.
                 let at = self.history.iter().position(|h| *h == self.address.trim());
                 if !self.list_open
                     && let Some(i) = winui::history_keys(ui, &addr, self.history.len(), at)
@@ -918,8 +1034,6 @@ impl AddUrl {
                     self.address = self.history[i].clone();
                     self.error = None;
                 }
-                // Left / Right move its caret (#812); while its list is open, Escape closes
-                // the list and the box keeps the keys.
                 winui::keep_edit_keys(ui, &addr, self.list_open);
                 let list_was_open = self.list_open;
                 if self.list_open
@@ -935,24 +1049,11 @@ impl AddUrl {
                     self.address = self.history[i].clone();
                     addr.request_focus();
                 }
-                // Enter presses the default button (OK), as in IDM, wherever the focus is.
-                let _ = &addr;
                 let enter = winui::enter_pressed(ui);
 
-                winui::group_box(
-                    &p,
-                    r(o, 11.0, 45.0, 453.0, 40.0),
-                    Some(winui::caption_gap(
-                        &p,
-                        o.x + 20.0,
-                        o.x + 124.0,
-                        "Use authorization",
-                        false,
-                    )),
-                );
                 winui::checkbox(
                     ui,
-                    o + vec2(20.0, 39.0),
+                    o + vec2(16.0, 66.0),
                     &mut self.auth,
                     "Use authorization",
                     true,
@@ -963,32 +1064,186 @@ impl AddUrl {
                     winui::TEXT_DISABLED()
                 };
                 // i18n: noun: the user name and password section
-                winui::text(&p, o.x + 84.0, o.y + 69.0, crate::i18n::t("Login"), label);
+                winui::text(&p, o.x + 16.0, o.y + 96.0, crate::i18n::t("Login"), label);
                 winui::edit(
                     ui,
-                    r(o, 116.0, 55.0, 117.0, 23.0),
+                    r(o, 16.0, 102.0, 250.0, 24.0),
                     &mut self.login,
                     self.auth,
                     false,
                 );
                 winui::text(
                     &p,
-                    o.x + 289.0,
-                    o.y + 69.0,
+                    o.x + 284.0,
+                    o.y + 96.0,
                     crate::i18n::t("Password"),
                     label,
                 );
                 winui::edit(
                     ui,
-                    r(o, 342.0, 55.0, 113.0, 23.0),
+                    r(o, 284.0, 102.0, 260.0, 24.0),
                     &mut self.password,
                     self.auth,
                     true,
                 );
 
+                // i18n: the proxy this download uses
+                winui::text(
+                    &p,
+                    o.x + 16.0,
+                    o.y + 140.0,
+                    crate::i18n::t("Proxy"),
+                    winui::TEXT(),
+                );
+                let another = 2 + proxies.len();
+                let proxy_label = match self.proxy_pick {
+                    0 => {
+                        // i18n: the new-download window: use the proxy set in Options
+                        crate::i18n::t("App proxy").to_owned()
+                    }
+                    1 => {
+                        // i18n: the new-download window: connect without a proxy
+                        crate::i18n::t("Direct connection").to_owned()
+                    }
+                    i if i == another => {
+                        // i18n: the new-download window: type a proxy for this download
+                        crate::i18n::t("Another proxy…").to_owned()
+                    }
+                    i => proxies.get(i - 2).map(|p| p.label()).unwrap_or_else(|| {
+                        // i18n: the new-download window: use the proxy set in Options
+                        crate::i18n::t("App proxy").to_owned()
+                    }),
+                };
+                let proxy_rc = r(o, 16.0, 148.0, 528.0, 26.0);
+                if winui::combo(ui, proxy_rc, &proxy_label, "add-url-proxy").clicked() {
+                    self.proxy_open = !self.proxy_open;
+                    if self.proxy_open {
+                        self.list_open = false;
+                        self.kind_open = false;
+                    }
+                }
+                let mut proxy_rows: Vec<String> = Vec::with_capacity(another + 1);
+                // i18n: the new-download window: use the proxy set in Options
+                proxy_rows.push(crate::i18n::t("App proxy").to_owned());
+                // i18n: the new-download window: connect without a proxy
+                proxy_rows.push(crate::i18n::t("Direct connection").to_owned());
+                for saved in proxies {
+                    proxy_rows.push(saved.label());
+                }
+                // i18n: the new-download window: type a proxy for this download
+                proxy_rows.push(crate::i18n::t("Another proxy…").to_owned());
+                if self.proxy_open
+                    && let Some(i) = winui::drop_list(
+                        ui,
+                        "add-url-proxy-list",
+                        proxy_rc,
+                        &proxy_rows,
+                        "",
+                        &mut self.proxy_open,
+                    )
+                {
+                    self.proxy_pick = i;
+                    self.error = None;
+                }
+
+                let custom = self.proxy_pick == another;
+                let details = custom || (self.proxy_pick >= 2 && self.proxy_pick < another);
+                let ink = if details {
+                    winui::TEXT()
+                } else {
+                    winui::TEXT_DISABLED()
+                };
+                // i18n: a proxy's kind (HTTP, HTTPS or SOCKS5)
+                winui::text(&p, o.x + 16.0, o.y + 184.0, crate::i18n::t("Type"), ink);
+                let kind_rc = r(o, 16.0, 190.0, 120.0, 24.0);
+                let kind_label = Self::proxy_kind_label(&self.proxy_kind);
+                if custom && winui::combo(ui, kind_rc, &kind_label, "add-url-kind").clicked() {
+                    self.kind_open = !self.kind_open;
+                    if self.kind_open {
+                        self.list_open = false;
+                        self.proxy_open = false;
+                    }
+                } else if !custom {
+                    winui::combo(ui, kind_rc, &kind_label, "add-url-kind-off");
+                }
+                let kind_rows: Vec<String> = Self::PROXY_KINDS
+                    .iter()
+                    .map(|k| Self::proxy_kind_label(k))
+                    .collect();
+                if self.kind_open
+                    && let Some(i) = winui::drop_list(
+                        ui,
+                        "add-url-kind-list",
+                        kind_rc,
+                        &kind_rows,
+                        "",
+                        &mut self.kind_open,
+                    )
+                {
+                    self.proxy_kind = Self::PROXY_KINDS[i].to_owned();
+                }
+                // i18n: a proxy's address
+                winui::text(&p, o.x + 148.0, o.y + 184.0, crate::i18n::t("Host"), ink);
+                winui::edit(
+                    ui,
+                    r(o, 148.0, 190.0, 250.0, 24.0),
+                    &mut self.proxy_host,
+                    custom,
+                    false,
+                );
+                // i18n: a proxy's port
+                winui::text(&p, o.x + 410.0, o.y + 184.0, crate::i18n::t("Port"), ink);
+                winui::edit(
+                    ui,
+                    r(o, 410.0, 190.0, 134.0, 24.0),
+                    &mut self.proxy_port,
+                    custom,
+                    false,
+                );
+                // i18n: a proxy's user name
+                winui::text(&p, o.x + 16.0, o.y + 224.0, crate::i18n::t("User"), ink);
+                winui::edit(
+                    ui,
+                    r(o, 16.0, 230.0, 168.0, 24.0),
+                    &mut self.proxy_user,
+                    custom,
+                    false,
+                );
+                winui::text(
+                    &p,
+                    o.x + 196.0,
+                    o.y + 224.0,
+                    crate::i18n::t("Password"),
+                    ink,
+                );
+                winui::edit(
+                    ui,
+                    r(o, 196.0, 230.0, 168.0, 24.0),
+                    &mut self.proxy_pass,
+                    custom,
+                    true,
+                );
+                // i18n: a saved proxy's name
+                winui::text(&p, o.x + 376.0, o.y + 224.0, crate::i18n::t("Name"), ink);
+                winui::edit(
+                    ui,
+                    r(o, 376.0, 230.0, 168.0, 24.0),
+                    &mut self.proxy_name,
+                    custom,
+                    false,
+                );
+                // i18n: the new-download window: keep the proxy typed here for later downloads
+                winui::checkbox(
+                    ui,
+                    o + vec2(16.0, 262.0),
+                    &mut self.remember_proxy,
+                    "Remember this proxy",
+                    custom,
+                );
+
                 let ok = winui::button(
                     ui,
-                    r(o, 475.0, 12.0, 79.0, 19.0),
+                    r(o, 360.0, 286.0, 88.0, 26.0),
                     "OK",
                     ButtonKind::Default,
                     false,
@@ -997,7 +1252,7 @@ impl AddUrl {
                 .clicked();
                 let cancel = winui::button(
                     ui,
-                    r(o, 475.0, 40.0, 79.0, 21.0),
+                    r(o, 456.0, 286.0, 88.0, 26.0),
                     "Cancel",
                     ButtonKind::Normal,
                     false,
@@ -1005,41 +1260,39 @@ impl AddUrl {
                 )
                 .clicked();
                 if let Some(e) = &self.error {
-                    let red = winui::ERROR();
-                    // Ends before the OK / Cancel buttons; whole on hover when cut.
-                    // On the group box's top line, over a strip of the dialog's colour (as a
-                    // caption sits on its line), not struck through by it.
-                    let w = winui::text_width(&p, e).min(465.0 - 140.0) + 6.0;
-                    winui::fill_l(
-                        &p,
-                        o.x + 137.0,
-                        o.y + 39.0,
-                        o.x + 137.0 + w,
-                        o.y + 52.0,
-                        winui::BG(),
-                    );
                     winui::fit(
                         ui,
                         &p,
-                        o.x + 140.0,
-                        o.y + 49.0,
+                        o.x + 16.0,
+                        o.y + 278.0,
                         e,
-                        red,
-                        o.x + 465.0,
+                        winui::ERROR(),
+                        o.x + 348.0,
                         "add-url-error",
                     );
                 }
-                // Escape closes an open drop list first, then the dialog.
-                if cancel || (!list_was_open && winui::escape_pressed(ui)) {
+                let lists_open = list_was_open || self.proxy_open || self.kind_open;
+                if cancel || (!lists_open && winui::escape_pressed(ui)) {
                     return Outcome::Closed;
                 }
-                if ok || (enter && !list_was_open) {
+                if ok || (enter && !lists_open) {
                     match self.parsed_address() {
                         Ok(url) if odm_engine::supported(&url) || url.scheme() == "magnet" => {
-                            return Outcome::Done(NewUrl {
-                                url,
-                                login: self.typed_login(),
-                            });
+                            match self.chosen_proxy(proxies) {
+                                Ok((proxy, remember_proxy)) => {
+                                    return Outcome::Done(NewUrl {
+                                        url,
+                                        login: self.typed_login(),
+                                        proxy,
+                                        remember_proxy,
+                                    });
+                                }
+                                Err(()) => {
+                                    // i18n: the new-download window: a proxy was chosen but has no address
+                                    self.error =
+                                        Some(crate::i18n::t("Enter the proxy's address").into());
+                                }
+                            }
                         }
                         _ => self.error = Some(crate::i18n::t("Invalid address").into()),
                     }
@@ -1218,6 +1471,8 @@ impl SaveAsPlace {
 pub struct FileInfo {
     pub url: Url,
     pub login: Option<(String, String)>,
+    /// The proxy chosen in the new-download window. None: Options' proxy.
+    pub proxy: Option<crate::settings::NamedProxy>,
     /// Shown relative to the user profile, like IDM (`Downloads\Video\a.mp4`).
     pub save_as: String,
     pub category: Category,
@@ -1364,6 +1619,7 @@ impl FileInfo {
             focused: false,
             rt: rt.clone(),
             request,
+            proxy: new.proxy.clone(),
             url: new.url,
             login: new.login,
             save_as,
@@ -4938,7 +5194,7 @@ mod tests {
                 };
                 for _ in 0..6 {
                     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                        let _ = dlg.show(ui.ctx(), |_| None);
+                        let _ = dlg.show(ui.ctx(), |_| None, &[]);
                     });
                     out.textures_delta.clear();
                 }
@@ -4976,7 +5232,7 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                let _ = dlg.show(ui.ctx(), |_| None);
+                let _ = dlg.show(ui.ctx(), |_| None, &[]);
             });
             out.textures_delta.clear();
         };
@@ -5027,7 +5283,7 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                let _ = dlg.show(ui.ctx(), |_| None);
+                let _ = dlg.show(ui.ctx(), |_| None, &[]);
             });
             out.textures_delta.clear();
         };
@@ -5110,7 +5366,7 @@ mod tests {
         };
         let pass = |dlg: &mut AddUrl| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let _ = dlg.show(ui.ctx(), |u| settings.site_login(u));
+                let _ = dlg.show(ui.ctx(), |u| settings.site_login(u), &[]);
             });
             out.textures_delta.clear();
         };
@@ -5404,6 +5660,8 @@ mod tests {
             NewUrl {
                 url: Url::parse(&format!("http://127.0.0.1:9/{name}")).unwrap(),
                 login: None,
+                proxy: None,
+                remember_proxy: false,
             },
             odm_ipc::Command {
                 name: Some(name.to_owned()),

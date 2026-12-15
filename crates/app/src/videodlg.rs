@@ -57,6 +57,8 @@ pub struct VideoAdd {
     /// The video's length (whole seconds) as looked up, for the duplicate check
     /// ([`whole_seconds`], `model::VideoSpec::duration`).
     pub duration: Option<u32>,
+    /// The proxy chosen in the new-download window. None: Options' proxy.
+    pub proxy: Option<crate::settings::NamedProxy>,
 }
 
 /// A looked-up length (`resolve::Video::duration`, seconds) as a video download keeps it: whole
@@ -149,6 +151,8 @@ pub struct VideoDialog {
     pref: Subs,
     /// The clipboard's page address, read off the window's thread (#661).
     clip: crate::clipboard::Prefill,
+    /// The proxy chosen in the new-download window, kept on the download.
+    proxy: Option<crate::settings::NamedProxy>,
 }
 
 const WIDTH: f32 = 840.0;
@@ -304,7 +308,14 @@ impl VideoDialog {
             sub_pick: 0,
             pref: Subs::default(),
             clip: Default::default(),
+            proxy: None,
         }
+    }
+
+    /// The proxy chosen with the page in the new-download window.
+    pub fn with_proxy(mut self, proxy: Option<crate::settings::NamedProxy>) -> Self {
+        self.proxy = proxy;
+        self
     }
 
     /// Embed chapters ticked or not (settings.video_chapters, #827).
@@ -782,13 +793,9 @@ impl VideoDialog {
         let start_now = self.start_now.unwrap_or(true);
         if let Some(list) = &self.list {
             let merge = self.tools.as_ref().is_some_and(|t| t.2.is_some());
-            return Some(VideoOut::Many(list.add(
-                &folder,
-                merge,
-                start_now,
-                &self.context(),
-                self.category(),
-            )));
+            let mut add = list.add(&folder, merge, start_now, &self.context(), self.category());
+            add.proxy.clone_from(&self.proxy);
+            return Some(VideoOut::Many(add));
         }
         let page = url::Url::parse(self.page.trim()).ok()?;
         let c = self.current_choice()?;
@@ -844,6 +851,7 @@ impl VideoDialog {
                 }),
             named,
             duration: whole_seconds(self.video.as_ref().and_then(|v| v.0.duration)),
+            proxy: self.proxy.clone(),
         }))
     }
 

@@ -55,6 +55,88 @@ impl std::fmt::Debug for DebridAccount {
     }
 }
 
+/// A proxy saved for the new-download window. `kind` is `http`, `https`, `socks5`, or
+/// `direct` (this download connects with no proxy).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedProxy {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_proxy_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: String,
+    #[serde(default)]
+    pub user: String,
+    /// Sealed on disk like the Options proxy password (`sealed`).
+    #[serde(default, with = "sealed")]
+    pub pass: String,
+}
+
+fn default_proxy_kind() -> String {
+    "http".into()
+}
+
+impl NamedProxy {
+    /// No proxy for one download.
+    pub fn direct() -> Self {
+        Self {
+            name: String::new(),
+            kind: "direct".into(),
+            host: String::new(),
+            port: String::new(),
+            user: String::new(),
+            pass: String::new(),
+        }
+    }
+
+    pub fn is_direct(&self) -> bool {
+        self.kind == "direct" || self.host.trim().is_empty()
+    }
+
+    /// What the engine uses for this proxy. A direct choice is no proxy.
+    pub fn engine(&self) -> odm_engine::Proxy {
+        if self.is_direct() {
+            return odm_engine::Proxy::None;
+        }
+        let scheme = match self.kind.as_str() {
+            "https" | "socks5" => self.kind.as_str(),
+            _ => "http",
+        };
+        let host = self.host.trim();
+        let url = if host.contains("://") {
+            host.to_owned()
+        } else if self.port.trim().is_empty() {
+            format!("{scheme}://{host}")
+        } else {
+            format!("{scheme}://{host}:{}", self.port.trim())
+        };
+        let login = (!self.user.is_empty()).then(|| (self.user.clone(), self.pass.clone()));
+        odm_engine::Proxy::Manual {
+            url,
+            login,
+            http: true,
+            https: true,
+        }
+    }
+
+    /// The name in the new-download window's list.
+    pub fn label(&self) -> String {
+        let name = self.name.trim();
+        if !name.is_empty() {
+            return name.to_owned();
+        }
+        let host = self.host.trim();
+        let port = self.port.trim();
+        if port.is_empty() {
+            host.to_owned()
+        } else {
+            format!("{host}:{port}")
+        }
+    }
+}
+
 impl DebridAccount {
     /// For `odm_debrid`: None when its secret can't be read (signed out, or sealed for another
     /// Windows account).
@@ -115,7 +197,7 @@ pub struct Settings {
     /// preference, or a dark ODM on a light desktop).
     pub always_dark: bool,
     /// The look (#45): a built-in theme's id ("classic", the default) or a theme file's name in
-    /// the data folder's `themes` folder (crate::themefile).
+    /// the data folder's `themes` folder (crate::themefile). Light and dark follow the system.
     pub theme: String,
     /// View → Draw with (#89): OpenGL or Direct3D (Windows only), used from the next start.
     /// None: ODM's default (`renderer::DEFAULT`), which may change.
@@ -248,6 +330,9 @@ pub struct Settings {
     pub proxy_http: bool,
     pub proxy_https: bool,
     pub proxy_ftp: bool,
+    /// Proxies offered in the new-download window, newest first.
+    #[serde(default)]
+    pub proxies: Vec<NamedProxy>,
     /// Connection → DNS (#36): 0 the system's, 1 plain DNS, 2 DNS over TLS, 3 DNS over HTTPS.
     pub dns_mode: u8,
     /// A service of `odm_engine::dns::PRESETS` by id, or "custom".
@@ -503,6 +588,7 @@ impl Default for Settings {
             proxy_http: false,
             proxy_https: false,
             proxy_ftp: false,
+            proxies: Vec::new(),
             dns_mode: 0,
             dns_provider: "cloudflare".into(),
             dns_servers: String::new(),
@@ -634,6 +720,24 @@ impl Settings {
                 &a.secret,
             );
         }
+        for (a, d) in self.proxies.iter().zip(&mut disk.proxies) {
+            d.pass = kept(
+                format!(
+                    "named-proxy/{:016x}",
+                    fnv(&format!("{}|{}|{}|{}", a.name, a.kind, a.host, a.port))
+                ),
+                &|| {
+                    format!(
+                        "Orbit Download Manager: {} ({}:{})",
+                        // i18n: a saved proxy's password in the system's keychain (Credential Manager, the keyring): its name there, followed by the proxy's address
+                        crate::i18n::t("proxy server"),
+                        a.host,
+                        a.port
+                    )
+                },
+                &a.pass,
+            );
+        }
         for ((site, user, pw), d) in self.site_logins.iter().zip(&mut disk.site_logins) {
             d.2 = kept(
                 format!(
@@ -654,6 +758,25 @@ impl Settings {
     /// Options → Archives' passwords, in the order they are tried.
     pub fn archive_password_list(&self) -> Vec<String> {
         password_lines(&self.archive_passwords)
+    }
+
+    /// `proxy` first in the new-download window's list: once per kind, host and port, newest
+    /// first, at most [`SAVED_PROXIES`]. A direct choice and an empty address are not saved.
+    pub fn remember_proxy(&mut self, proxy: NamedProxy) {
+        if proxy.is_direct() {
+            return;
+        }
+        let key = |p: &NamedProxy| {
+            (
+                p.kind.clone(),
+                p.host.trim().to_owned(),
+                p.port.trim().to_owned(),
+            )
+        };
+        let k = key(&proxy);
+        self.proxies.retain(|p| key(p) != k);
+        self.proxies.insert(0, proxy);
+        self.proxies.truncate(SAVED_PROXIES);
     }
 
     /// `password` first in that list (added, or moved up): it opened an archive, or the user
@@ -700,6 +823,10 @@ pub(crate) fn fnv(s: &str) -> u64 {
 
 /// The most entries a drop list keeps.
 pub const HISTORY: usize = 20;
+
+/// Saved proxies in the new-download window (the list also has the app's proxy, a direct
+/// connection and "another proxy", and a drop list shows [`HISTORY`] rows).
+pub const SAVED_PROXIES: usize = 16;
 
 /// Put `value` first in a drop list's history: once, newest first, at most `HISTORY`.
 pub fn remember(list: &mut Vec<String>, value: &str) {
@@ -1498,6 +1625,26 @@ mod tests {
             odm_engine::Proxy::Manual { ref url, https: true, http: false, .. }
                 if url == "http://10.0.0.1:3128"
         ));
+        let socks = NamedProxy {
+            name: "Work".into(),
+            kind: "socks5".into(),
+            host: "10.1.1.1".into(),
+            port: "1080".into(),
+            user: "ada".into(),
+            pass: "secret".into(),
+        };
+        assert!(matches!(
+            socks.engine(),
+            odm_engine::Proxy::Manual { ref url, http: true, https: true, .. }
+                if url == "socks5://10.1.1.1:1080"
+        ));
+        assert_eq!(NamedProxy::direct().engine(), odm_engine::Proxy::None);
+        s.remember_proxy(socks.clone());
+        s.remember_proxy(NamedProxy::direct());
+        assert_eq!(s.proxies.len(), 1);
+        s.remember_proxy(socks);
+        assert_eq!(s.proxies.len(), 1);
+        assert_eq!(s.proxies[0].label(), "Work");
     }
 }
 
