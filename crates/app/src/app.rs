@@ -313,7 +313,10 @@ fn cache_leftovers(
     let cache = model::mega_cache_dir();
     let base = odm_engine::mega::cache_base(url, dest, cache.as_deref());
     Some(Box::new(move || {
-        let mut files = extra.as_ref().map(|find| find()).unwrap_or_default();
+        let mut files = match extra {
+            Some(find) => find(),
+            None => Vec::new(),
+        };
         for path in [
             odm_engine::state::state_path(&base),
             odm_engine::naming::part_path(&base),
