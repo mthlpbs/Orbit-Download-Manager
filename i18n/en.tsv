@@ -257,7 +257,7 @@
 #. text in the Options window
 #. tab title: the user's debrid service accounts (Real-Debrid…)
 	Accounts	Accounts
-#. text in remote.rs
+#. button in the Options window; text in remote.rs
 #. remote control page (on a phone): button: add the download
 	Add	Add
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
@@ -337,7 +337,7 @@
 #. text in remote.rs
 #. remote control page (on a phone): a magnet link or .torrent file was added; ODM reads the torrent's files first
 	Added. ODM is reading the torrent: it joins the list in a moment.	Added. ODM is reading the torrent: it joins the list in a moment.
-#. text in the Batch download window; text in a dialog box; label in the Options window; text in a download's progress window
+#. text in the Batch download window; text in a dialog box; label in the Options window; text in the Options window; text in a download's progress window
 #. noun: the web address (URL)
 #. column title: the web address (URL)
 	Address	Address
@@ -358,9 +358,6 @@
 	Addresses left to the browser	Addresses left to the browser
 #. text in helpers.rs
 	Advanced	Advanced
-#. button in the Options window
-#. the trailing ... means it opens a window: keep it
-	Advanced / Socks...	Advanced / Socks...
 #. text in extension.rs
 #. a check of Test browser integration (Options → General)
 	Advanced browser integration is on	Advanced browser integration is on
@@ -370,6 +367,8 @@
 #. text in the Options window
 #. Options → Add an account: a note under the user name and password fields (Mega-Debrid bans the address for some minutes after a few wrong passwords)
 	After a few wrong passwords the service blocks this connection for some minutes.	After a few wrong passwords the service blocks this connection for some minutes.
+#. text in the Options window
+	After download:	After download:
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Aland Islands	Aland Islands
@@ -555,6 +554,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Bahrain	Bahrain
+#. text in the Options window
+	Ban (sec)	Ban (sec)
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Bangladesh	Bangladesh
@@ -745,11 +746,17 @@
 #. text in rssdlg.rs
 #. RSS feeds window, at the bottom: "Check feeds every [30] minutes"
 	Check feeds every	Check feeds every
+#. button in a dialog box
+	Check file	Check file
 #. window title in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Check for updates	Check for updates
 #. checkbox in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. check box in the update window: look for a new version every time ODM starts
 	Check for updates at every start	Check for updates at every start
+#. text in a dialog box
+	Check proxy list size and timer values	Check proxy list size and timer values
+#. text in a dialog box
+	Check proxy settings	Check proxy settings
 #. text in errors.rs
 #. what to do when the proxy set in Options didn't let a helper's download connect; {proxy} = the Options tab Proxy / Socks; {name} = yt-dlp, ffmpeg or gallery-dl; {helpers} and {other} = the buttons Helpers and Use another program
 #. {name} = a file name (keep the braces as they are)
@@ -805,6 +812,8 @@
 #. text in remote.rs
 #. remote control page (on a phone): what the ".torrent file" button does (screen readers)
 	Choose a .torrent file	Choose a .torrent file
+#. text in a dialog box
+	Choose a proxy for this download only	Choose a proxy for this download only
 #. text in the Download video window
 	Choose a video or audio format.	Choose a video or audio format.
 #. text in the Download video window
@@ -891,6 +900,8 @@
 #. button in the Options window
 #. the trailing ... means it opens a window: keep it
 	Configure browsers...	Configure browsers...
+#. text in a dialog box
+	Configure Smart Proxy in Options → Proxy / Socks	Configure Smart Proxy in Options → Proxy / Socks
 #. tab in the main window
 	Configured download	Configured download
 #. text in the Options window
@@ -1329,6 +1340,10 @@
 	Enter a magnet link or choose a .torrent file	Enter a magnet link or choose a .torrent file
 #. text in the Scheduler window
 	Enter a name for the new queue that will be	Enter a name for the new queue that will be
+#. text in the Options window; text in the settings
+	Enter a proxy address and port	Enter a proxy address and port
+#. text in a dialog box
+	Enter a proxy or #list URL	Enter a proxy or #list URL
 #. text in the Add torrent window
 #. Add trackers: OK with an empty box
 	Enter a tracker's address, one a line	Enter a tracker's address, one a line
@@ -1384,6 +1399,8 @@
 #. text in the tray icon's menu
 #. verb: quit the app
 	Exit	Exit
+#. text in the Options window
+	Exit Orbit	Exit Orbit
 #. checkbox in a download's progress window; checkbox in the Scheduler window
 	Exit Orbit Download Manager when done	Exit Orbit Download Manager when done
 #. text in the Checksum window
@@ -1559,6 +1576,8 @@
 	For your Windows account only. Another app chosen in "Open with" stays first.	For your Windows account only. Another app chosen in "Open with" stays first.
 #. checkbox in a download's progress window; checkbox in the Scheduler window
 	Force processes to terminate	Force processes to terminate
+#. checkbox in the Options window
+	Force Smart Proxy	Force Smart Proxy
 #. text in remote.rs
 #. remote control page (on a phone): menu command: unpair this phone or computer from ODM
 	Forget this device	Forget this device
@@ -1856,6 +1875,8 @@
 	Into a folder named after it, when it holds several things	Into a folder named after it, when it holds several things
 #. text in a dialog box
 	Invalid address	Invalid address
+#. text in a dialog box
+	Invalid proxy on line {line}	Invalid proxy on line {line}
 #. text in the Options window
 #. Options → DNS over HTTPS: label before the server's IP addresses, which may be left empty
 	IP addresses (optional):	IP addresses (optional):
@@ -2331,10 +2352,10 @@
 	Myanmar	Myanmar
 #. text in a download's progress window
 	N.	N.
-#. text in the Link grabber window; text in the Add torrent window
+#. text in the Link grabber window; text in the Options window; text in the Add torrent window
 #. column title: file name
 	Name	Name
-#. text in categories.rs; text in the Link grabber window; text in rssdlg.rs
+#. text in categories.rs; text in the Link grabber window; text in the Options window; text in rssdlg.rs
 #. Link grabber: the package's name (a label before its box)
 #. RSS feeds window, Download rules: the rule's name
 	Name:	Name:
@@ -2541,6 +2562,8 @@
 	Note: Internet servers may break connection when the speed is too limited! Thus it's not\nrecommended to use Speed Limiter to download from servers that do not support\n"resume" feature.	Note: Internet servers may break connection when the speed is too limited! Thus it's not\nrecommended to use Speed Limiter to download from servers that do not support\n"resume" feature.
 #. text in the Options window
 	Note: These settings don't relate to queue processing	Note: These settings don't relate to queue processing
+#. text in the Options window
+	Nothing	Nothing
 #. message or event log entry in the main window
 	Nothing to download in {item}: drop links, a .torrent file, or a list of addresses (.txt, .ef2).	Nothing to download in {item}: drop links, a .torrent file, or a list of addresses (.txt, .ef2).
 #. text in the Scheduler window
@@ -2581,6 +2604,8 @@
 	ODM shows no code now. Click Pair a device there first.	ODM shows no code now. Click Pair a device there first.
 #. option (radio button) in the Options window
 	Off	Off
+#. text in a dialog box
+	Off (direct)	Off (direct)
 #. tooltip (why a control is greyed) in the Add torrent window
 #. why "Connect over uTP too" is greyed in Torrent settings: the proxy is on
 	Off with the proxy: uTP goes over UDP, which a SOCKS5 proxy doesn't carry	Off with the proxy: uTP goes over UDP, which a SOCKS5 proxy doesn't carry
@@ -2631,6 +2656,8 @@
 #. text in the Options window
 #. Archive passwords window: how the list is used
 	One password per line, tried in this order on an encrypted archive before ODM asks. The one that fits moves to the top.	One password per line, tried in this order on an encrypted archive before ODM asks. The one that fits moves to the top.
+#. text in the Options window
+	One per line	One per line
 #. option (radio button) in the Scheduler window
 	One-time downloading	One-time downloading
 #. text in the Link grabber window
@@ -2661,7 +2688,9 @@
 #. title of the message when a downloaded file can't be opened
 #. verb: opens the file
 	Open	Open
-#. button in crashui.rs; button in a dialog box; text in a dialog box; button in torrentfiles.rs
+#. text in the Options window
+	Open file	Open file
+#. button in crashui.rs; button in a dialog box; text in a dialog box; text in the Options window; button in torrentfiles.rs
 #. crash report window button: show the report's file in its folder
 #. title of the message when the folder of a downloaded file can't be shown
 #. button that opens the torrent's containing folder in the file manager
@@ -2756,6 +2785,8 @@
 	Orbit runs these tools to fetch, download and merge video. Change one to use your own copy.	Orbit runs these tools to fetch, download and merge video. Change one to use your own copy.
 #. text in the Options window
 	Orbit runs this program when a download finishes. Use [File] where the downloaded file path belongs in your arguments. Orbit appends the path when [File] is omitted.	Orbit runs this program when a download finishes. Use [File] where the downloaded file path belongs in your arguments. Orbit appends the path when [File] is omitted.
+#. text in the Options window
+	Order:	Order:
 #. text in helpers.rs
 	Output container	Output container
 #. text in the Link grabber window
@@ -2876,6 +2907,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Portugal	Portugal
+#. text in the Options window
+	Prefix SOCKS5 with *. Use Base64 for credentials. Only use trusted proxies and list URLs.	Prefix SOCKS5 with *. Use Base64 for credentials. Only use trusted proxies and list URLs.
 #. text in debrid.rs
 #. Options → Accounts: a debrid account with premium (no end date given)
 	premium	premium
@@ -2909,6 +2942,8 @@
 	Properties of the selected download	Properties of the selected download
 #. text in a download's progress window
 	Property	Property
+#. text in a dialog box
+	Proxy	Proxy
 #. text in errors.rs; text in the Options window
 #. tab title
 	Proxy / Socks	Proxy / Socks
@@ -2947,6 +2982,8 @@
 #. item in the Categories tree in the main window; text in the Scheduler window
 #. plural noun: the download queues
 	Queues	Queues
+#. text in the Options window
+	Random	Random
 #. text in the Options window
 #. Options → Sites Logins → Cookies for video sites: a note under the choices
 	Read on this computer only, and sent only to the video's site.	Read on this computer only, and sent only to the video's site.
@@ -2990,6 +3027,8 @@
 #. button in rssdlg.rs
 #. RSS feeds window: fetch the selected feed again now
 	Refresh	Refresh
+#. text in the Options window
+	Refresh (min)	Refresh (min)
 #. text in the Link grabber window
 #. Link grabber, a link's status: the remedy from the failure's sentence, for a download link that expired. The sentence is the cell's hover tip
 	Refresh the address	Refresh the address
@@ -3065,6 +3104,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Romania	Romania
+#. checkbox in the Options window
+	Rotate after each chunk	Rotate after each chunk
 #. window title in rssdlg.rs
 	RSS feeds	RSS feeds
 #. text in countries.rs
@@ -3143,6 +3184,13 @@
 #. label over the folder the downloads were saved in
 #. label before the folder the torrent is saved in
 	Saved in	Saved in
+#. window title in the Options window
+	Saved Proxies	Saved Proxies
+#. button in the Options window
+#. the trailing ... means it opens a window: keep it
+	Saved Proxies...	Saved Proxies...
+#. text in the settings
+	Saved proxy unavailable. Choose another proxy.	Saved proxy unavailable. Choose another proxy.
 #. text in the Options window
 	Scanner executable	Scanner executable
 #. tab in the Scheduler window
@@ -3203,6 +3251,8 @@
 	Sent	Sent
 #. text in the Scheduler window
 	September	September
+#. text in the Options window
+	Sequential	Sequential
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Serbia	Serbia
@@ -3312,6 +3362,8 @@
 #. text in the queues
 #. what the computer does when the queue is done (verb: shut down the computer)
 	Shut down	Shut down
+#. text in the Options window
+	Shut down computer	Shut down computer
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Sierra Leone	Sierra Leone
@@ -3398,6 +3450,15 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Slovenia	Slovenia
+#. text in a dialog box; window title in the Options window
+	Smart Proxy	Smart Proxy
+#. text in a dialog box
+	Smart Proxy requires HTTP or HTTPS	Smart Proxy requires HTTP or HTTPS
+#. message or event log entry in the main window
+	Smart Proxy unavailable. Add this download again.	Smart Proxy unavailable. Add this download again.
+#. button in the Options window
+#. the trailing ... means it opens a window: keep it
+	Smart Proxy...	Smart Proxy...
 #. text in a dialog box
 #. button in the Download complete window: opens a menu of how long no Download complete window shows (30 minutes, 1 hour...)
 	Snooze	Snooze
@@ -3603,6 +3664,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Syria	Syria
+#. text in a dialog box
+	System proxy	System proxy
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Taiwan	Taiwan
@@ -4076,6 +4139,8 @@
 #. text in a dialog box
 #. {time} = a time of day (keep the braces as they are)
 	Time spent: {time} · Average speed: {speed}	Time spent: {time} · Average speed: {speed}
+#. text in the Options window
+	Timeout (sec)	Timeout (sec)
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Timor-Leste	Timor-Leste
@@ -4093,6 +4158,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Tonga	Tonga
+#. text in a dialog box
+	Too many proxies or list URLs	Too many proxies or list URLs
 #. text in errors.rs
 	too many redirects	too many redirects
 #. value in a column's filter list in the download list; text in the Add torrent window
@@ -4302,6 +4369,8 @@
 #. text in the Batch download window
 #. why Batch download's OK is greyed
 	Use one * only	Use one * only
+#. checkbox in a dialog box
+	Use proxy	Use proxy
 #. text in the Options window
 #. \\n starts a new line: break lines where they fit the translation
 	Use proxy/socks from a browser's request if there are download errors /\nfor the downloads intercepted from the browser	Use proxy/socks from a browser's request if there are download errors /\nfor the downloads intercepted from the browser
@@ -4342,7 +4411,7 @@
 	User-Agent for manually added downloads:	User-Agent for manually added downloads:
 #. text in the Options window
 	User:	User:
-#. label in the Options window
+#. label in the Options window; text in the Options window
 	UserName	UserName
 #. text in the Download video window
 	Uses the cookies from the tab that opened this download. This overrides the browser and profile in yt-dlp settings.	Uses the cookies from the tab that opened this download. This overrides the browser and profile in yt-dlp settings.
@@ -4450,6 +4519,8 @@
 	Waiting for a new address from the browser	Waiting for a new address from the browser
 #. text in the download list (sizes, speeds, status)
 	Waiting for a new download link	Waiting for a new download link
+#. text in a dialog box
+	Waiting for Check file or Start Download	Waiting for Check file or Start Download
 #. text in the Options window
 #. Options → Remote → Pair a device: how long the code stays valid; {time} = minutes:seconds ("9:58")
 #. {time} = a time of day (keep the braces as they are)
@@ -4486,6 +4557,8 @@
 	When	When
 #. text in the Options window
 	When it is off, downloads go on in the main window's list. Double-click one there to see its progress.	When it is off, downloads go on in the main window's list. Double-click one there to see its progress.
+#. text in the Options window
+	When off, try the normal route first and switch on connection or quota errors	When off, try the normal route first and switch on connection or quota errors
 #. text in the Batch download window
 	Wildcard size	Wildcard size
 #. text in the Scheduler window
@@ -4624,6 +4697,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Zambia	Zambia
+#. text in the Options window
+	Zero disables refresh or keeps a failed proxy blocked for the session	Zero disables refresh or keeps a failed proxy blocked for the session
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Zimbabwe	Zimbabwe
@@ -4998,14 +5073,14 @@ extension	Do not show download buttons on this site	Do not show download buttons
 #. button beside a video, sound or stream in the toolbar button's popup: download it with the app; verb; short
 extension	Download	Download
 #. text in the browser extension
-#. command in the browser's right-click menu on a page: download the links of the whole page; keep the name Orbit Download Manager as it is
-extension	Download all links with Orbit Download Manager	Download all links with Orbit Download Manager
-#. text in the browser extension
 #. confirmation button for the selected audio format
 extension	Download audio	Download audio
 #. text in the browser extension
 #. command in the browser's right-click menu on selected text: download the links in the selection; keep the name Orbit Download Manager as it is
 extension	Download selected links with Orbit Download Manager	Download selected links with Orbit Download Manager
+#. text in the browser extension
+#. button on a public MEGA share page that sends the share to Orbit Download Manager
+extension	Download via Orbit	Download via Orbit
 #. text in the browser extension
 #. the button over a video on a web page that downloads it; verb; short (it sits on the video)
 extension	Download video	Download video
@@ -5121,6 +5196,9 @@ extension	Options...	Options...
 #. on the download button (amber) over a video in a feed (a social site's home page, a timeline) that can't be downloaded from there: the user should open the post the video belongs to; short
 extension	Orbit couldn't identify this video in the feed	Orbit couldn't identify this video in the feed
 #. text in the browser extension
+#. shown when Orbit received the request but declined the download
+extension	Orbit declined the download.	Orbit declined the download.
+#. text in the browser extension
 #. on the download button over a video when the app isn't installed or didn't start; 'Get Orbit' and 'Retry' buttons follow; short
 extension	Orbit didn't answer	Orbit didn't answer
 #. text in the browser extension
@@ -5165,6 +5243,9 @@ extension	Protected	Protected
 #. text in the browser extension
 #. on the download button over a copy-protected (DRM) video, which no tool can download; 'can't be saved' follows it after a dot; short
 extension	Protected video	Protected video
+#. text in the browser extension
+#. shown when the Orbit extension on an open MEGA tab needs to reconnect after an update
+extension	Reload the Orbit extension, then refresh this MEGA tab.	Reload the Orbit extension, then refresh this MEGA tab.
 #. text in the browser extension
 #. button on the download button over a video when the app didn't answer: try again; verb; very short
 extension	Retry	Retry

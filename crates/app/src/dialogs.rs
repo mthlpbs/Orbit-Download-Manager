@@ -1216,6 +1216,9 @@ impl SaveAsPlace {
 }
 
 pub struct FileInfo {
+    use_proxy: bool,
+    proxy_choice: usize,
+    pub smart_pool: Option<odm_engine::smart_proxy::Pool>,
     pub url: Url,
     pub login: Option<(String, String)>,
     /// Shown relative to the user profile, like IDM (`Downloads\Video\a.mp4`).
@@ -1354,9 +1357,13 @@ impl FileInfo {
                     web_page: false,
                 })),
             ),
+            None if context.choose_proxy => (Arc::new(Mutex::new(None)), None),
             None => (start_probe(rt, ctx, &new.url, &request), None),
         };
         FileInfo {
+            use_proxy: false,
+            proxy_choice: 0,
+            smart_pool: None,
             dest_dir: Default::default(),
             place,
             url_text: new.url.to_string(),
@@ -1403,7 +1410,11 @@ impl FileInfo {
     fn look_again(&mut self, ctx: &egui::Context) {
         self.request.opts.unlocker = self.route.unlocker(&self.url, self.direct);
         self.through = self.route.through(&self.url);
-        self.probe = start_probe(&self.rt, ctx, &self.url, &self.request);
+        self.probe = if self.context.choose_proxy {
+            Arc::new(Mutex::new(None))
+        } else {
+            start_probe(&self.rt, ctx, &self.url, &self.request)
+        };
         self.info = None;
         self.refresh_needed = false;
         // The old way's answer is closed.
@@ -1468,6 +1479,9 @@ impl FileInfo {
                     self.direct = false;
                 }
                 self.url = url;
+                self.request.opts.smart_proxy = None;
+                self.context.choose_proxy = matches!(self.url.scheme(), "http" | "https")
+                    || self.context.file_route == odm_ipc::FileRoute::Smart;
                 self.look_again(ctx);
             }
             _ => self.url_bad = true,
@@ -1646,13 +1660,14 @@ impl FileInfo {
         &mut self,
         ctx: &egui::Context,
         icons: &mut crate::chrome::ShellIcons,
+        settings: &crate::settings::Settings,
     ) -> Outcome<Start> {
         let folder = self
             .dest()
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_default();
-        let out = self.dialog(ctx, icons);
+        let out = self.dialog(ctx, icons, settings);
         let out = ensure_folder(ctx, &mut self.asking, out, &folder);
         let out = self.ask_replace(ctx, out, |d| d.is_file(), Duplicate::show);
         // #394: more downloads wait their turn behind this one (the browser's selected links):
@@ -1684,6 +1699,7 @@ impl FileInfo {
         &mut self,
         ctx: &egui::Context,
         icons: &mut crate::chrome::ShellIcons,
+        settings: &crate::settings::Settings,
     ) -> Outcome<Start> {
         if self.info.is_none()
             && let Some(res) = self.probe.lock().unwrap().take()
@@ -1708,6 +1724,8 @@ impl FileInfo {
         // The "Download through" line (#44) takes a row of its own while an account takes the
         // address: the window grows by it.
         let dy = if self.through.is_some() { 26.0 } else { 0.0 };
+        use odm_ipc::FileRoute;
+        let extra = 32.0;
         // Preview has 92 px for its label in this language (#192), from 8 px after the group box
         // (it ends at 462) to the window's edge (562): where it needs more, the window grows by it
         // and the right column (icon, size, Preview) widens, its centre moving by half of it.
@@ -1723,7 +1741,7 @@ impl FileInfo {
             ctx,
             "file-info",
             "Download File Info",
-            [570.0 + wide, 234.0 + dy],
+            [570.0 + wide, 244.0 + dy + extra],
             true,
             winui::BG(),
             |ui, o| {
@@ -1918,6 +1936,116 @@ impl FileInfo {
                     }
                 }
 
+                let mut choices = vec![crate::i18n::mark("Smart Proxy")];
+                choices.extend(settings.proxy_profiles.iter().map(|p| p.name.as_str()));
+                choices.push(crate::i18n::mark("System proxy"));
+                choices.push(crate::i18n::mark("Off (direct)"));
+                let y = 179.0 + dy;
+                winui::text_right(
+                    &p,
+                    o.x + 88.0,
+                    o.y + y + 16.0,
+                    crate::i18n::t("Proxy"),
+                    winui::TEXT(),
+                );
+                let old = self.context.file_route.clone();
+                let mut changed = false;
+                let was_enabled = self.use_proxy;
+                let http_ok = matches!(self.url.scheme(), "http" | "https");
+                winui::checkbox_light_until(
+                    ui,
+                    o + vec2(96.0, y + 5.0),
+                    &mut self.use_proxy,
+                    "Use proxy",
+                    true,
+                    Some(o.x + 178.0),
+                )
+                .on_hover_text(crate::i18n::t("Choose a proxy for this download only"));
+                if self.proxy_choice >= choices.len() {
+                    self.proxy_choice = 0;
+                }
+                if let Some(i) = winui::combo_light(
+                    ui,
+                    r(o, 184.0, y, 178.0, 24.0),
+                    &choices,
+                    self.proxy_choice,
+                    self.use_proxy,
+                    "file-proxy",
+                ) {
+                    self.proxy_choice = i;
+                }
+                if self.use_proxy != was_enabled {
+                    changed = true;
+                }
+                let mut problem = None;
+                if self.use_proxy {
+                    let profiles_end = 1 + settings.proxy_profiles.len();
+                    if self.proxy_choice == 0 {
+                        self.context.file_route = FileRoute::Smart;
+                        if !http_ok {
+                            self.smart_pool = None;
+                            problem = Some(
+                                crate::i18n::t("Smart Proxy requires HTTP or HTTPS").to_owned(),
+                            );
+                        } else if settings.smart_proxy.list.trim().is_empty() {
+                            self.smart_pool = None;
+                            problem = Some(
+                                crate::i18n::t("Configure Smart Proxy in Options → Proxy / Socks")
+                                    .to_owned(),
+                            );
+                        } else {
+                            let cfg = settings.smart_proxy.to_engine();
+                            if self.smart_pool.as_ref().is_none_or(|p| p.config() != &cfg) {
+                                changed = true;
+                                self.smart_pool = match settings.smart_proxy_pool() {
+                                    Ok(pool) => Some(pool),
+                                    Err(err) => {
+                                        problem = Some(smart_proxy_error(&err));
+                                        None
+                                    }
+                                };
+                            }
+                        }
+                    } else if self.proxy_choice < profiles_end {
+                        self.smart_pool = None;
+                        self.context.file_route =
+                            FileRoute::Saved(settings.proxy_profiles[self.proxy_choice - 1].id);
+                    } else if self.proxy_choice == profiles_end {
+                        self.smart_pool = None;
+                        self.context.file_route = FileRoute::System;
+                    } else {
+                        self.smart_pool = None;
+                        self.context.file_route = FileRoute::Direct;
+                    }
+                } else {
+                    self.smart_pool = None;
+                    self.context.file_route = FileRoute::Inherit;
+                }
+                let error = problem.or_else(|| settings.browser_proxy_refused(&self.context));
+                if changed || old != self.context.file_route {
+                    self.request.opts.smart_proxy = None;
+                    self.context.choose_proxy = true;
+                    self.look_again(ctx);
+                }
+                let check = winui::button(
+                    ui,
+                    r(o, 368.0, y, 94.0, 24.0),
+                    "Check file",
+                    if error.is_some() || self.url_bad || self.context.post.is_some() {
+                        ButtonKind::Disabled
+                    } else {
+                        ButtonKind::Normal
+                    },
+                    false,
+                    None,
+                );
+                if check.clicked() {
+                    self.context.choose_proxy = false;
+                    self.request.opts.proxy = settings.proxy_for(&self.context);
+                    self.request.opts.smart_proxy = self.smart_pool.clone();
+                    self.look_again(ctx);
+                }
+                let dy = dy + extra;
                 // Where the server is (#140), as the look saw it: "..." while it looks; blank when
                 // nothing was asked (the browser had the answer). When the look failed, why, in
                 // words (#762: a refused certificate said so), where the size says "Error".
@@ -1930,6 +2058,27 @@ impl FileInfo {
                     winui::TEXT(),
                 );
                 match &self.info {
+                    _ if error.is_some() || self.context.choose_proxy => {
+                        let message = error.as_deref().unwrap_or_else(|| {
+                            crate::i18n::t("Waiting for Check file or Start Download")
+                        });
+                        let (rc, cut) = winui::text_fit(
+                            &p,
+                            o.x + 96.0,
+                            o.y + 193.0 + dy,
+                            message,
+                            if error.is_some() {
+                                winui::ERROR()
+                            } else {
+                                winui::LIGHT_DISABLED()
+                            },
+                            o.x + 462.0,
+                        );
+                        if cut {
+                            ui.interact(rc, egui::Id::unique("proxy-reason"), egui::Sense::hover())
+                                .on_hover_text(message);
+                        }
+                    }
                     None => crate::whereis::line(
                         ui,
                         o.x + 96.0,
@@ -1987,7 +2136,9 @@ impl FileInfo {
                         || dest.file_name().is_none()
                         || folder()
                 };
-                let blocked = if self.url_bad {
+                let blocked = if error.is_some() {
+                    Some(crate::i18n::mark("Check proxy settings"))
+                } else if self.url_bad {
                     Some("Invalid address")
                 } else if name_bad {
                     // i18n: why Start Download is greyed in Download File Info
@@ -2017,7 +2168,7 @@ impl FileInfo {
                 };
                 let later = winui::button(
                     ui,
-                    r(o, later_at.0, 206.0 + dy, later_at.1, 21.0),
+                    r(o, later_at.0, 209.0 + dy, later_at.1, 26.0),
                     "Download Later",
                     later_kind,
                     false,
@@ -2026,7 +2177,7 @@ impl FileInfo {
                 let later = winui::why_disabled(later, blocked.is_some(), blocked.unwrap_or(""));
                 let start = winui::button(
                     ui,
-                    r(o, start_at.0, 206.0 + dy, start_at.1, 21.0),
+                    r(o, start_at.0, 209.0 + dy, start_at.1, 26.0),
                     "Start Download",
                     start_kind,
                     true,
@@ -2035,7 +2186,7 @@ impl FileInfo {
                 let start = winui::why_disabled(start, blocked.is_some(), blocked.unwrap_or(""));
                 let cancel = winui::button(
                     ui,
-                    r(o, cancel_at.0, 206.0 + dy, cancel_at.1, 21.0),
+                    r(o, cancel_at.0, 209.0 + dy, cancel_at.1, 26.0),
                     "Cancel",
                     ButtonKind::Normal,
                     false,
@@ -2054,6 +2205,7 @@ impl FileInfo {
                     o + vec2(500.0 + cx, 45.0),
                 );
                 let (size, reason) = match &self.info {
+                    None if self.context.choose_proxy => ("—".to_owned(), None),
                     None => ("...".to_owned(), None),
                     Some(Ok(pi)) => (
                         // i18n: a download's size is not known (the server didn't say)
@@ -2380,12 +2532,21 @@ impl Complete {
                 }
                 let p = ui.painter().clone();
                 self.paint_preview(ui, &p, o);
-                winui::text(
+                let title = self
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| crate::i18n::t("Download complete").to_owned());
+                winui::fit(
+                    ui,
                     &p,
                     o.x + 51.0,
                     o.y + 17.0,
-                    crate::i18n::t("Download complete"),
+                    &title,
                     winui::TEXT(),
+                    o.x + 444.0,
+                    ("complete-title", self.id),
                 );
                 let summary_ink = winui::MUTED();
                 let size = if self.size < 1024 {
@@ -5696,5 +5857,24 @@ mod orbit_pasted_url_tests {
             "https://example.test/setup.exe"
         );
         assert_eq!(d.pasted_links().len(), 1);
+    }
+}
+
+pub(crate) fn smart_proxy_error(error: &str) -> String {
+    if let Some(line) = error.strip_prefix("Invalid proxy on line ") {
+        return crate::i18n::fmt(
+            crate::i18n::t("Invalid proxy on line {line}"),
+            &[("line", line)],
+        );
+    }
+    match error {
+        "Check proxy list size and timer values" => {
+            crate::i18n::t("Check proxy list size and timer values").to_owned()
+        }
+        "Too many proxies or list URLs" => {
+            crate::i18n::t("Too many proxies or list URLs").to_owned()
+        }
+        "Enter a proxy or #list URL" => crate::i18n::t("Enter a proxy or #list URL").to_owned(),
+        _ => error.to_owned(),
     }
 }

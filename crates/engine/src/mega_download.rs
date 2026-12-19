@@ -2,6 +2,28 @@
 use super::*;
 use std::io::{Read, Seek, SeekFrom, Write};
 
+async fn resolve_smart(
+    url: &Url,
+    opts: &mut Options,
+    cancel: &CancellationToken,
+) -> Result<crate::mega::File, Error> {
+    let mut retries = 0;
+    loop {
+        if let Some(pool) = opts.smart_proxy.clone() {
+            cancellable(cancel, pool.select(opts)).await?;
+        }
+        let result = cancellable(cancel, crate::mega::resolve(url, opts)).await;
+        if let (Some(pool), Err(e)) = (&opts.smart_proxy, &result)
+            && retries < crate::smart_proxy::MAX_SWITCHES
+            && pool.failed(&opts.proxy, e).await
+        {
+            retries += 1;
+            continue;
+        }
+        return result;
+    }
+}
+
 fn base(url: &Url, dest: &Path, opts: &Options) -> PathBuf {
     crate::mega::cache_base(url, dest, opts.mega_cache.as_deref())
 }
@@ -41,7 +63,8 @@ pub(super) async fn fresh(
     shared: Arc<Shared>,
     cancel: CancellationToken,
 ) -> Result<Outcome, Error> {
-    let meta = cancellable(&cancel, crate::mega::resolve(&req.url, &opts)).await?;
+    let mut opts = opts;
+    let meta = resolve_smart(&req.url, &mut opts, &cancel).await?;
     let dest = match &req.dest {
         Destination::File(p) => p.clone(),
         Destination::Free(p) => {
@@ -134,7 +157,8 @@ pub(super) async fn resume(
         saved.write(&cached_state)?;
         std::fs::remove_file(&state_file)?;
     }
-    let meta = cancellable(&cancel, crate::mega::resolve(&saved.url, &opts)).await?;
+    let mut opts = opts;
+    let meta = resolve_smart(&saved.url, &mut opts, &cancel).await?;
     if meta.size != saved.size {
         return Err(Error::FileChanged);
     }
@@ -194,11 +218,20 @@ async fn receive(
     let started = std::time::Instant::now();
     let initial = cursor;
     let mut last_save = std::time::Instant::now();
-    let client = http_client(&opts, &meta.url)?;
+    let mut routed = opts.clone();
+    let mut client = http_client(&opts, &meta.url)?;
     let result:Result<(),Error>=async {
         let mut retries=0;
         while cursor<size {
             if cancel.is_cancelled(){return Err(Error::Cancelled);}
+            if let Some(pool)=&opts.smart_proxy{
+                let previous=routed.proxy.clone();
+                let previous_timeout=routed.connect_timeout;
+                cancellable(&cancel,pool.select(&mut routed)).await?;
+                if previous!=routed.proxy || previous_timeout!=routed.connect_timeout{
+                    client=http_client(&routed,&meta.url)?;
+                }
+            }
             let end=(cursor.saturating_add(4<<20)).min(size)-1;
             let target=Url::parse(&format!("{}/{cursor}-{end}",meta.url.as_str().trim_end_matches('/'))).map_err(|_|Error::Mega("Invalid MEGA storage URL".into()))?;
             shared.conn(0,|c|c.status=ConnStatus::Connecting);
@@ -221,8 +254,15 @@ async fn receive(
                 if cursor!=expected{return Err(Error::ShortBody);}Ok(())
             }.await;
             match attempt {
-                Ok(())=>retries=0,
-                Err(e) if !matches!(e,Error::Cancelled|Error::Mega(_)|Error::Io(_)|Error::BadRange(_))&&retries<opts.max_retries=>{retries+=1;shared.conn(0,|c|c.status=ConnStatus::Retrying(e.clone()));cancellable(&cancel,async{tokio::time::sleep(Duration::from_secs((1u64<<retries.min(5)).min(30))).await;Ok(())}).await?;},
+                Ok(())=>{
+                    if let Some(pool)=&opts.smart_proxy{pool.completed(&routed.proxy).await;}
+                    retries=0;
+                }
+                Err(e) if opts.smart_proxy.is_some() && retries<crate::smart_proxy::MAX_SWITCHES && opts.smart_proxy.as_ref().unwrap().failed(&routed.proxy,&e).await=>{
+                    retries+=1;
+                    shared.conn(0,|c|c.status=ConnStatus::Retrying(e));
+                }
+                Err(e) if opts.smart_proxy.is_none() && !matches!(e,Error::Cancelled|Error::Mega(_)|Error::Io(_)|Error::BadRange(_))&&retries<opts.max_retries=>{retries+=1;shared.conn(0,|c|c.status=ConnStatus::Retrying(e.clone()));cancellable(&cancel,async{tokio::time::sleep(Duration::from_secs((1u64<<retries.min(5)).min(30))).await;Ok(())}).await?;},
                 Err(e)=>return Err(e)
             }
         }Ok(())
@@ -642,5 +682,149 @@ mod tests {
             transfer(false, true, 500003).await,
             Err(Error::Mega(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn mega_smart_proxy_rotates_on_quota_and_never_bypasses_forced_proxy() {
+        let body: Vec<u8> = (0..((5 << 20) + 7)).map(|n| (n % 251) as u8).collect();
+        let (quota_proxy, quota_seen, quota_server) = proxy(body.clone(), false, true).await;
+        let (good_proxy, good_seen, good_server) = proxy(body.clone(), false, false).await;
+        let quota_addr = quota_proxy.strip_prefix("http://").unwrap();
+        let good_addr = good_proxy.strip_prefix("http://").unwrap();
+
+        let folder = tempfile::tempdir().unwrap();
+        let pool = crate::smart_proxy::Pool::new(crate::smart_proxy::Config {
+            list: format!("{quota_addr}@dGVzdA==:cGFzcw==\n{good_addr}@dGVzdA==:cGFzcw=="),
+            force: true,
+            random: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut opts = Options {
+            mega_cache: Some(folder.path().join("cache")),
+            smart_proxy: Some(pool.clone()),
+            server_time: true,
+            ..Default::default()
+        };
+        pool.select(&mut opts).await.unwrap();
+        let key = hex::decode(KEY).unwrap();
+        let url = Url::parse(&format!(
+            "https://mega.nz/file/Abcd1234#{}",
+            URL_SAFE_NO_PAD.encode(key)
+        ))
+        .unwrap();
+        let endpoint = Url::parse("http://mega-api.test/cs").unwrap();
+        let meta = crate::mega::resolve_at(&url, &opts, &endpoint)
+            .await
+            .unwrap();
+        let dest = folder.path().join("Downloads").join(&meta.name);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        let cache = base(&url, &dest, &opts);
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let reservation = naming::reserve(&dest).unwrap();
+        let part = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(naming::part_path(&cache))
+            .unwrap();
+        part.set_len(meta.size).unwrap();
+        let saved = ResumeState::new(
+            url.clone(),
+            url.clone(),
+            dest.clone(),
+            meta.size,
+            Validators::default(),
+        );
+        let dl = Download::spawn(url.clone(), move |shared, cancel| async move {
+            run(
+                receive(
+                    meta,
+                    saved,
+                    part,
+                    reservation,
+                    opts,
+                    shared.clone(),
+                    cancel,
+                    0,
+                ),
+                shared,
+            )
+            .await
+        });
+        let out = dl.wait().await.unwrap();
+        assert_eq!(std::fs::read(&out.path).unwrap(), body);
+        assert!(
+            quota_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.contains("mega-storage.test"))
+        );
+        assert!(
+            good_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.contains("mega-storage.test"))
+        );
+
+        let only_quota_pool = crate::smart_proxy::Pool::new(crate::smart_proxy::Config {
+            list: format!("{quota_addr}@dGVzdA==:cGFzcw=="),
+            force: true,
+            random: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let folder2 = tempfile::tempdir().unwrap();
+        let mut opts2 = Options {
+            mega_cache: Some(folder2.path().join("cache")),
+            smart_proxy: Some(only_quota_pool.clone()),
+            ..Default::default()
+        };
+        only_quota_pool.select(&mut opts2).await.unwrap();
+        let meta2 = crate::mega::resolve_at(&url, &opts2, &endpoint)
+            .await
+            .unwrap();
+        let dest2 = folder2.path().join("Downloads").join(&meta2.name);
+        std::fs::create_dir_all(dest2.parent().unwrap()).unwrap();
+        let cache2 = base(&url, &dest2, &opts2);
+        std::fs::create_dir_all(cache2.parent().unwrap()).unwrap();
+        let reservation2 = naming::reserve(&dest2).unwrap();
+        let part2 = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(naming::part_path(&cache2))
+            .unwrap();
+        part2.set_len(meta2.size).unwrap();
+        let saved2 = ResumeState::new(
+            url.clone(),
+            url,
+            dest2.clone(),
+            meta2.size,
+            Validators::default(),
+        );
+        let dl2 = Download::spawn(saved2.url.clone(), move |shared, cancel| async move {
+            run(
+                receive(
+                    meta2,
+                    saved2,
+                    part2,
+                    reservation2,
+                    opts2,
+                    shared.clone(),
+                    cancel,
+                    0,
+                ),
+                shared,
+            )
+            .await
+        });
+        assert!(dl2.wait().await.is_err());
+        assert!(!dest2.exists());
+
+        quota_server.abort();
+        good_server.abort();
     }
 }

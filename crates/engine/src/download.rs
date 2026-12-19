@@ -154,6 +154,7 @@ pub struct Options {
     pub unlocker: Option<Arc<dyn crate::unlock::Unlocker>>,
     /// Options → Proxy / Socks.
     pub proxy: Proxy,
+    pub smart_proxy: Option<crate::smart_proxy::Pool>,
     /// A limit shared by every download using the same limiter (a global speed cap), on top
     /// of the download's own.
     pub global: Option<Arc<Limiter>>,
@@ -292,6 +293,7 @@ impl Default for Options {
             route: Default::default(),
             unlocker: None,
             proxy: Proxy::None,
+            smart_proxy: None,
             global: None,
             checksum: None,
             shed_slow: true,
@@ -964,6 +966,32 @@ pub async fn probe_kept(
     headers: HeaderMap,
     opts: &Options,
 ) -> Result<(ProbeInfo, Option<KeptAnswer>), Error> {
+    if let Some(pool) = &opts.smart_proxy {
+        let mut routed = opts.clone();
+        for attempt in 0..=crate::smart_proxy::MAX_SWITCHES {
+            pool.select(&mut routed).await?;
+            match probe_once(url.clone(), headers.clone(), &routed).await {
+                Err(e)
+                    if opts.post.is_none()
+                        && attempt < crate::smart_proxy::MAX_SWITCHES
+                        && pool.failed(&routed.proxy, &e).await =>
+                {
+                    continue;
+                }
+                Ok((info, _)) => return Ok((info, None)),
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+    probe_once(url, headers, opts).await
+}
+
+async fn probe_once(
+    url: Url,
+    headers: HeaderMap,
+    opts: &Options,
+) -> Result<(ProbeInfo, Option<KeptAnswer>), Error> {
     if crate::mega::is_mega(&url) {
         if crate::mega::is_folder(&url) {
             return Ok((
@@ -1355,13 +1383,31 @@ impl Download {
                     return mega_download::resume_or_fresh(req, opts, sh, cancel).await;
                 }
                 let look = {
+                    let cached_state = match &req.dest {
+                        Destination::File(dest) | Destination::Free(dest)
+                            if opts.mega_cache.is_some() =>
+                        {
+                            Some(state_path(&work_base(&req.url, dest, &opts)))
+                        }
+                        _ => None,
+                    };
                     let state_file = state_file.clone();
-                    tokio::task::spawn_blocking(move || Found::look(&state_file))
+                    tokio::task::spawn_blocking(move || {
+                        if let Some(cached) = cached_state {
+                            match Found::look(&cached) {
+                                Found::Nothing { .. } => {}
+                                other => return (cached, other),
+                            }
+                        }
+                        let found = Found::look(&state_file);
+                        (state_file, found)
+                    })
                 };
-                let found = tokio::select! {
+                let (state_file, found) = tokio::select! {
                     _ = cancel.cancelled() => return Err(Error::Cancelled),
                     found = look => found.unwrap_or_else(|e| {
-                        Found::State(Err(format!("{}: {e}", state_file.display())))
+                        let p = state_file.clone();
+                        (p, Found::State(Err(format!("{}: {e}", state_file.display()))))
                     }),
                 };
                 match found {
@@ -1494,6 +1540,15 @@ impl Found {
     }
 }
 
+/// Where temporary `.odm.part` and `.odm.json` files live: inside `opts.mega_cache`
+/// (hashed by final destination, matching MEGA downloads) when configured, else beside `dest`.
+fn work_base(url: &Url, dest: &Path, opts: &Options) -> PathBuf {
+    match opts.mega_cache.as_deref() {
+        Some(cache) => crate::mega::cache_base(url, dest, Some(cache)),
+        None => dest.to_owned(),
+    }
+}
+
 /// Download `url` to `path` and wait for it: ODM's own downloads that aren't in the list (its
 /// helpers, its updates, a crash report's symbols) use the engine like every download. An
 /// earlier attempt cut off at `path` resumes; `progress(done, total)` while it runs.
@@ -1503,7 +1558,12 @@ pub async fn fetch(
     opts: Options,
     progress: impl Fn(u64, Option<u64>),
 ) -> Result<Outcome, Error> {
-    let state = crate::state::state_path(path);
+    let cached_state = state_path(&work_base(&url, path, &opts));
+    let state = if opts.mega_cache.is_some() && cached_state.exists() {
+        cached_state
+    } else {
+        crate::state::state_path(path)
+    };
     let fresh = || {
         if crate::mega::is_mega(&url) {
             return Download::resume_or_start(
@@ -1861,8 +1921,36 @@ impl Ctx {
             return false;
         }
         // A failed automatic lookup should hand control back to the caller promptly.
+        let mut replacement = None;
+        if let Some(pool) = &self.opts.smart_proxy {
+            let mut routed = self.opts.clone();
+            if cancellable(&self.cancel, pool.select(&mut routed))
+                .await
+                .is_err()
+            {
+                refreshes.failed_at = Some(std::time::Instant::now());
+                return false;
+            }
+            if routed.proxy != self.opts.proxy
+                || routed.connect_timeout != self.opts.connect_timeout
+                || routed.read_timeout != self.opts.read_timeout
+            {
+                match client(
+                    &routed,
+                    origin,
+                    &self.as_get,
+                    self.shared.seen.get_or_init(Default::default),
+                ) {
+                    Ok(c) => replacement = Some(c),
+                    Err(_) => {
+                        refreshes.failed_at = Some(std::time::Instant::now());
+                        return false;
+                    }
+                }
+            }
+        }
         let refresh = refresh_final_url(
-            &self.client,
+            replacement.as_ref().unwrap_or(&self.client),
             origin,
             headers,
             self.opts.post.as_ref(),
@@ -2206,6 +2294,9 @@ async fn run_fresh(
     kept: Option<KeptAnswer>,
 ) -> Result<Outcome, Error> {
     let mut opts = opts;
+    if let Some(pool) = opts.smart_proxy.clone() {
+        cancellable(&cancel, pool.select(&mut opts)).await?;
+    }
     // The first request had to give up the browser's User-Agent (#372).
     let mut asked_as_odm = false;
     // It went under ODM's own name, the only one the site's bot check let through (#1422).
@@ -2467,7 +2558,7 @@ async fn run_fresh(
         } else {
             (body, None)
         };
-    let (dest, _reservation, file) = open_destination(&req.dest, size, &opts, || {
+    let (dest, _reservation, file) = open_destination(&req.url, &req.dest, size, &opts, || {
         name_for(&head, sniffed, unlocked.as_ref(), &opts)
     })
     .await?;
@@ -2567,8 +2658,20 @@ async fn run_fresh(
     } else {
         single_stream(body, &file, shared, opts.global.as_deref(), cancel).await?
     };
-    verify_part(shared, &dest, checksum.as_ref()).await?;
-    finish(shared, file, &dest, size, stamp, replaces(&req.dest, &opts))
+    let base = work_base(&req.url, &dest, &opts);
+    verify_part(shared, &naming::part_path(&base), checksum.as_ref()).await?;
+    finish(
+        shared,
+        file,
+        &dest,
+        &base,
+        size,
+        stamp,
+        replaces(&req.dest, &opts),
+        opts.on_file_created.clone(),
+        cancel.clone(),
+    )
+    .await
 }
 
 /// Prepare the destination of a new download of `size` bytes (if known), named `name()` in a
@@ -2576,6 +2679,7 @@ async fn run_fresh(
 /// process, and the part file is created (exclusively, for a chosen folder: another program
 /// may have taken the name meanwhile) at its full size, and shown to `opts.on_file_created`.
 async fn open_destination(
+    url: &Url,
     dest: &Destination,
     size: Option<u64>,
     opts: &Options,
@@ -2584,6 +2688,9 @@ async fn open_destination(
     // The folder must exist: we create it, but a removed drive or offline share can't be.
     let folder = dest.folder().to_owned();
     std::fs::create_dir_all(&folder).map_err(|_| Error::DestinationUnavailable(folder.clone()))?;
+    if let Some(cache) = opts.mega_cache.as_deref() {
+        std::fs::create_dir_all(cache)?;
+    }
     if let Destination::File(p) | Destination::Free(p) = dest
         && !naming::path_fits(p)
     {
@@ -2595,16 +2702,25 @@ async fn open_destination(
         if let Some(volume) = disk::probe(folder).await {
             disk::check(&volume, size)?;
         }
+        if let Some(cache) = opts.mega_cache.as_deref()
+            && let Some(volume) = disk::probe(cache.to_owned()).await
+        {
+            disk::check(&volume, size)?;
+        }
     }
     let (dest, reservation, file) = match dest {
         Destination::File(p) => {
             let r = naming::reserve(p).ok_or_else(|| Error::InUse(p.clone()))?;
+            let part = naming::part_path(&work_base(url, p, opts));
+            if let Some(parent) = part.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .open(naming::part_path(p))?;
+                .open(part)?;
             (p.clone(), r, file)
         }
         Destination::Dir(dir) => {
@@ -2612,18 +2728,19 @@ async fn open_destination(
             // Shortened to fit Windows' path limit; a folder too deep for any name is an error.
             let name =
                 naming::fit_name(dir, &name).ok_or_else(|| Error::PathTooLong(dir.join(&name)))?;
-            claim_free(dir, &name, false)?
+            claim_free(url, opts, dir, &name, false)?
         }
         Destination::Free(p) => {
             let dir = p.parent().unwrap_or(Path::new(""));
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            claim_free(dir, &name, opts.replace_existing)?
+            claim_free(url, opts, dir, &name, opts.replace_existing)?
         }
     };
+    let part = naming::part_path(&work_base(url, &dest, opts));
     // Before any data: a mark the hook sets (Mark of the Web, quarantine) is on the file from
     // its first byte, and the final rename keeps it.
     if let Some(hook) = &opts.on_file_created {
-        (hook.0)(&naming::part_path(&dest));
+        (hook.0)(&part);
     }
     if let Some(size) = size {
         // Sparse first: writes far into a merely extended file make NTFS zero-fill up to them.
@@ -2639,6 +2756,8 @@ async fn open_destination(
 /// there to be replaced doesn't count: `naming::replacing_path`): reserved in this process, its
 /// part file created exclusively (another program may take the name meanwhile).
 fn claim_free(
+    url: &Url,
+    opts: &Options,
     dir: &Path,
     name: &str,
     replace: bool,
@@ -2651,12 +2770,16 @@ fn claim_free(
             naming::unique_path(dir, name)
         };
         if let Some(r) = naming::reserve(&dest) {
+            let part = naming::part_path(&work_base(url, &dest, opts));
+            if let Some(parent) = part.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
             // Read too: reconnecting connections re-read their last bytes (overlap check).
             match std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create_new(true)
-                .open(naming::part_path(&dest))
+                .open(part)
             {
                 Ok(file) => return Ok((dest, r, file)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {}
@@ -2714,8 +2837,10 @@ async fn run_fresh_ftp(
         ..Validators::default()
     };
     let stamp = opts.server_time.then_some(facts.modified).flatten();
-    let (dest, _reservation, file) =
-        open_destination(&req.dest, size, &opts, || naming::file_name(None, &req.url)).await?;
+    let (dest, _reservation, file) = open_destination(&req.url, &req.dest, size, &opts, || {
+        naming::file_name(None, &req.url)
+    })
+    .await?;
     downloading(shared, &dest, size, ranges);
     let file = Arc::new(file);
     let first = Body::Ftp(first);
@@ -2777,8 +2902,20 @@ async fn run_fresh_ftp(
     } else {
         single_stream(first, &file, shared, opts.global.as_deref(), cancel).await?
     };
-    verify_part(shared, &dest, opts.checksum.as_ref()).await?;
-    finish(shared, file, &dest, size, stamp, replaces(&req.dest, &opts))
+    let base = work_base(&req.url, &dest, &opts);
+    verify_part(shared, &naming::part_path(&base), opts.checksum.as_ref()).await?;
+    finish(
+        shared,
+        file,
+        &dest,
+        &base,
+        size,
+        stamp,
+        replaces(&req.dest, &opts),
+        opts.on_file_created.clone(),
+        cancel.clone(),
+    )
+    .await
 }
 
 async fn run_resume(
@@ -2793,6 +2930,9 @@ async fn run_resume(
         return mega_download::resume(saved, state_file, opts, shared, cancel).await;
     }
     let mut opts = opts;
+    if let Some(pool) = opts.smart_proxy.clone() {
+        cancellable(&cancel, pool.select(&mut opts)).await?;
+    }
     if saved.asked_as_odm
         && let Some(agent) = opts.agent_fallback.take()
     {
@@ -2810,8 +2950,10 @@ async fn run_resume(
         opts = speaking_own(&opts, own);
     }
     shared.limiter.set(opts.speed_limit);
+    let base = work_base(&saved.url, &saved.dest, &opts);
+    let cached_state = state_path(&base);
     let bad = |what: &str| Error::BadState(format!("{}: {what}", state_file.display()));
-    if state_file != state_path(&saved.dest) {
+    if state_file != cached_state && state_file != state_path(&saved.dest) {
         return Err(bad("does not belong to the file it names"));
     }
     // Stopped a moment ago and still saving (#1328): it goes on from the state saved last.
@@ -2819,15 +2961,33 @@ async fn run_resume(
         true => ResumeState::load(&state_file).map_err(Error::BadState)?,
         false => saved,
     };
-    if state_file != state_path(&saved.dest) {
+    let base = work_base(&saved.url, &saved.dest, &opts);
+    let cached_state = state_path(&base);
+    if state_file != cached_state && state_file != state_path(&saved.dest) {
         return Err(bad("does not belong to the file it names"));
+    }
+    if state_file != cached_state {
+        if let Some(parent) = cached_state.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let legacy = naming::part_path(&saved.dest);
+        let target = naming::part_path(&base);
+        if legacy.exists() && !target.exists() {
+            if std::fs::rename(&legacy, &target).is_err() {
+                std::fs::copy(&legacy, &target)?;
+                let _ = std::fs::remove_file(&legacy);
+            }
+        }
+        saved.write(&cached_state)?;
+        let _ = std::fs::remove_file(&state_file);
     }
     let _reservation =
         naming::reserve(&saved.dest).ok_or_else(|| Error::InUse(saved.dest.clone()))?;
-    let part = naming::part_path(&saved.dest);
+    let part = naming::part_path(&base);
     // A crash between the final rename and removing the state file: the download is complete.
     if !part.exists() && std::fs::metadata(&saved.dest).is_ok_and(|m| m.len() == saved.size) {
-        let _ = std::fs::remove_file(&state_file);
+        let _ = std::fs::remove_file(&cached_state);
+        let _ = std::fs::remove_file(state_path(&saved.dest));
         shared.set_state(State::Completing);
         return Ok(Outcome {
             path: saved.dest.clone(),
@@ -2949,6 +3109,7 @@ async fn run_resume(
         saved.content_type.as_deref(),
         &dest.file_name().unwrap_or_default().to_string_lossy(),
     );
+    let hook = opts.on_file_created.clone();
     let ctx = Arc::new(Ctx {
         client,
         validators: Mutex::new({
@@ -2994,8 +3155,11 @@ async fn run_resume(
         .flatten()
         .and_then(|lm| httpdate::parse_http_date(&lm).ok());
     segmented(ctx, saved, None).await?;
-    verify_part(&shared, &dest, checksum.as_ref()).await?;
-    finish(&shared, file, &dest, size, stamp, replace)
+    verify_part(&shared, &part, checksum.as_ref()).await?;
+    finish(
+        &shared, file, &dest, &base, size, stamp, replace, hook, cancel,
+    )
+    .await
 }
 
 /// Follow the original address again (with its own headers, and a POST download's body) as the
@@ -3058,7 +3222,7 @@ async fn refresh_final_url(
 /// whole). No hash, nothing to do.
 async fn verify_part(
     shared: &Shared,
-    dest: &Path,
+    part: &Path,
     hash: Option<&crate::verify::Hash>,
 ) -> Result<(), Error> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -3068,7 +3232,7 @@ async fn verify_part(
     };
     shared.set_state(State::Verifying);
     let _slot = SLOTS.acquire().await.map_err(|_| Error::Cancelled)?;
-    let part = naming::part_path(dest);
+    let part = part.to_owned();
     let algo = hash.algo;
     // Counted as it reads (#736): the progress window and the list show how far it is.
     let checked = shared.checked.clone();
@@ -3085,87 +3249,181 @@ async fn verify_part(
     }
 }
 
-/// Flush and rename the part file to its final name. With `replace` (`Options::replace_existing`)
-/// a file at `dest` is replaced now, as the download completes.
-fn finish(
+/// Flush and move the part file to its final name. With `replace` (`Options::replace_existing`)
+/// a file at `dest` is replaced now, as the download completes. When `base != dest`, a
+/// cross-volume move copies to a short-lived staging file in the destination folder and renames
+/// atomically so no partial bytes appear in the downloads folder.
+#[allow(clippy::too_many_arguments)]
+async fn finish(
     shared: &Shared,
     file: Arc<File>,
     dest: &Path,
+    base: &Path,
     size: u64,
     stamp: Option<std::time::SystemTime>,
     replace: bool,
+    hook: Option<FileHook>,
+    cancel: CancellationToken,
 ) -> Result<Outcome, Error> {
     shared.every_byte_in();
     shared.set_state(State::Completing);
     let file = Arc::try_unwrap(file).map_err(|_| io::Error::other("part file still in use"))?;
-    file.set_len(size)?;
-    // Every byte is written: a normal file again (nothing left to allocate).
-    if size >= sparse::MIN_SIZE {
-        sparse::set(&file, false);
-    }
-    file.sync_all()?;
-    // The server's date (Options::server_time), set before the rename moves the file.
-    if let Some(t) = stamp {
-        let times = std::fs::FileTimes::new().set_modified(t).set_accessed(t);
-        #[cfg(windows)]
-        let times = {
-            use std::os::windows::fs::FileTimesExt;
-            times.set_created(t)
-        };
-        let _ = file.set_times(times);
-    }
-    drop(file);
-    let part = naming::part_path(dest);
-    let original = dest;
-    let numbered = || {
-        let dir = original.parent().unwrap_or(Path::new("."));
-        let name = original
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("download");
-        naming::unique_path(dir, name)
-    };
-    // Antivirus scanners and indexers briefly lock new files on Windows: retry the rename.
-    let rename = |to: &Path| {
-        craft_atomic::retry_rename(craft_atomic::RenameRetry::platform(), || {
-            std::fs::rename(&part, to)
+    let dest = dest.to_owned();
+    let base = base.to_owned();
+    let shared_for_log = shared;
+    let (outcome, events) =
+        tokio::task::spawn_blocking(move || -> Result<(Outcome, Vec<String>), Error> {
+            let mut events = Vec::new();
+            file.set_len(size)?;
+            // Every byte is written: a normal file again (nothing left to allocate).
+            if size >= sparse::MIN_SIZE {
+                sparse::set(&file, false);
+            }
+            file.sync_all()?;
+            // The server's date (Options::server_time), set before the rename moves the file.
+            if let Some(t) = stamp {
+                let times = std::fs::FileTimes::new().set_modified(t).set_accessed(t);
+                #[cfg(windows)]
+                let times = {
+                    use std::os::windows::fs::FileTimesExt;
+                    times.set_created(t)
+                };
+                let _ = file.set_times(times);
+            }
+            drop(file);
+            let part = naming::part_path(&base);
+            let original = &dest;
+            let numbered = || {
+                let dir = original.parent().unwrap_or(Path::new("."));
+                let name = original
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("download");
+                naming::unique_path(dir, name)
+            };
+            let copy_and_swap = |to: &Path| -> Result<(), Error> {
+                use std::io::{Read, Write};
+                let dir = to.parent().unwrap_or(Path::new("."));
+                std::fs::create_dir_all(dir)?;
+                let (stage, mut output) = (0..100)
+                    .find_map(|n| {
+                        let p = dir.join(format!(".orbit-complete-{}-{n}.tmp", std::process::id()));
+                        std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&p)
+                            .ok()
+                            .map(|f| (p, f))
+                    })
+                    .ok_or_else(|| io::Error::other("Cannot create final-file staging file"))?;
+                let copy = (|| -> Result<(), Error> {
+                    let mut input = std::fs::File::open(&part)?;
+                    let mut buffer = vec![0u8; 1 << 20];
+                    loop {
+                        if cancel.is_cancelled() {
+                            return Err(Error::Cancelled);
+                        }
+                        let n = input.read(&mut buffer)?;
+                        if n == 0 {
+                            break;
+                        }
+                        output.write_all(&buffer[..n])?;
+                    }
+                    output.sync_all()?;
+                    if let Some(t) = stamp {
+                        let times = std::fs::FileTimes::new().set_modified(t).set_accessed(t);
+                        #[cfg(windows)]
+                        let times = {
+                            use std::os::windows::fs::FileTimesExt;
+                            times.set_created(t)
+                        };
+                        let _ = output.set_times(times);
+                    }
+                    Ok(())
+                })();
+                drop(output);
+                if let Err(e) = copy {
+                    let _ = std::fs::remove_file(&stage);
+                    return Err(e);
+                }
+                if let Some(hook) = &hook {
+                    (hook.0)(&stage);
+                }
+                let moved =
+                    craft_atomic::retry_rename(craft_atomic::RenameRetry::platform(), || {
+                        std::fs::rename(&stage, to)
+                    });
+                if let Err(e) = moved {
+                    let _ = std::fs::remove_file(&stage);
+                    return Err(e.into());
+                }
+                let _ = std::fs::remove_file(&part);
+                Ok(())
+            };
+            // Antivirus scanners and indexers briefly lock new files on Windows: retry the rename.
+            let rename = |to: &Path| -> Result<(), Error> {
+                match craft_atomic::retry_rename(craft_atomic::RenameRetry::platform(), || {
+                    std::fs::rename(&part, to)
+                }) {
+                    Ok(()) => Ok(()),
+                    Err(e)
+                        if base != *original
+                            && (e.kind() == io::ErrorKind::CrossesDevices
+                                || e.raw_os_error() == Some(17)) =>
+                    {
+                        copy_and_swap(to)
+                    }
+                    Err(e) => Err(e.into()),
+                }
+            };
+            let dest = match final_place(&dest, replace) {
+                Final::Free => {
+                    rename(original)?;
+                    original.to_owned()
+                }
+                // The user chose to replace it (`Options::replace_existing`): renamed over it (on every
+                // system `rename` replaces a file). One that can't be (open in another program,
+                // read-only) is kept: the download is saved beside it, numbered.
+                Final::Replace => match rename(original) {
+                    Ok(()) => {
+                        events.push(format!(
+                            "Replaced the file that was at {}",
+                            original.display()
+                        ));
+                        original.to_owned()
+                    }
+                    Err(e) => {
+                        let other = numbered();
+                        events.push(format!(
+                            "Could not replace {} ({e}): saved as {}",
+                            original.display(),
+                            other.display()
+                        ));
+                        rename(&other)?;
+                        other
+                    }
+                },
+                // Never replace a file that appeared at the destination meanwhile (rename replaces on
+                // Windows): take the next free numbered name instead.
+                Final::Numbered => {
+                    let other = numbered();
+                    rename(&other)?;
+                    other
+                }
+            };
+            // Only now is the resume state obsolete.
+            let _ = std::fs::remove_file(state_path(&base));
+            if base != *original {
+                let _ = std::fs::remove_file(state_path(original));
+            }
+            Ok((Outcome { path: dest, size }, events))
         })
-    };
-    let dest = match final_place(dest, replace) {
-        Final::Free => {
-            rename(dest)?;
-            dest.to_owned()
-        }
-        // The user chose to replace it (`Options::replace_existing`): renamed over it (on every
-        // system `rename` replaces a file). One that can't be (open in another program,
-        // read-only) is kept: the download is saved beside it, numbered.
-        Final::Replace => match rename(dest) {
-            Ok(()) => {
-                shared.event(format!("Replaced the file that was at {}", dest.display()));
-                dest.to_owned()
-            }
-            Err(e) => {
-                let other = numbered();
-                shared.event(format!(
-                    "Could not replace {} ({e}): saved as {}",
-                    dest.display(),
-                    other.display()
-                ));
-                rename(&other)?;
-                other
-            }
-        },
-        // Never replace a file that appeared at the destination meanwhile (rename replaces on
-        // Windows): take the next free numbered name instead.
-        Final::Numbered => {
-            let other = numbered();
-            rename(&other)?;
-            other
-        }
-    };
-    // Only now is the resume state obsolete.
-    let _ = std::fs::remove_file(state_path(original));
-    Ok(Outcome { path: dest, size })
+        .await
+        .expect("finish task panicked")?;
+    for msg in events {
+        shared_for_log.event(msg);
+    }
+    Ok(outcome)
 }
 
 /// Whether a new download to `dest` may replace the file at its place
@@ -3204,7 +3462,7 @@ async fn segmented(
     mut saved: ResumeState,
     first: Option<(Body, Option<u64>)>,
 ) -> Result<(), Error> {
-    let path = state_path(&saved.dest);
+    let path = state_path(&work_base(&saved.url, &saved.dest, &ctx.opts));
     let dest = saved.dest.clone();
     let mut synced = Synced {
         at: std::time::Instant::now(),
@@ -3474,8 +3732,24 @@ impl FirstAsk<'_> {
         headers: &HeaderMap,
     ) -> Result<FirstAnswer, Error> {
         let (shared, cancel, expects) = (self.shared, self.cancel, self.expects);
-        let client0 = client(opts, url, self.as_get, self.seen)?;
-        match first_get(&client0, url, headers, opts, expects, shared, cancel).await {
+        let mut attempts = 0;
+        let (client0, answer) = loop {
+            if let Some(pool) = opts.smart_proxy.clone() {
+                cancellable(cancel, pool.select(opts)).await?;
+            }
+            let client0 = client(opts, url, self.as_get, self.seen)?;
+            let answer = first_get(&client0, url, headers, opts, expects, shared, cancel).await;
+            if let (Some(pool), Err(e)) = (opts.smart_proxy.clone(), &answer)
+                && opts.post.is_none()
+                && attempts < crate::smart_proxy::MAX_SWITCHES
+                && pool.failed(&opts.proxy, e).await
+            {
+                attempts += 1;
+                continue;
+            }
+            break (client0, answer);
+        };
+        match answer {
             Err(e) if agent_refused(&e) && opts.agent_fallback.is_some() => {
                 // #372: the rest of the download goes as ODM too.
                 opts.user_agent = opts.agent_fallback.take().unwrap_or_default();
@@ -4031,7 +4305,9 @@ where
         let asked = std::time::Instant::now();
         match cancellable(cancel, attempt()).await {
             Ok(got) => return Ok((got, asked.elapsed())),
-            Err(e) if e.transient() && failures < opts.max_retries => {
+            Err(e)
+                if e.transient() && opts.smart_proxy.is_none() && failures < opts.max_retries =>
+            {
                 failures += 1;
                 shared.event(format!("Connection 1: {e}; retrying"));
                 shared.conn(0, |c| c.status = ConnStatus::Retrying(e.clone()));
@@ -4354,6 +4630,12 @@ async fn receive_all(
     let (mut from, mut to, mut overlap, mut whole) = (from, to, overlap, whole);
     let mut body = body;
     loop {
+        let pool = ctx
+            .opts
+            .smart_proxy
+            .as_ref()
+            .filter(|_| ctx.browser.is_none() && ctx.ftp.is_none() && target.post.is_none());
+        let mut routed = None;
         let b = match body.take() {
             Some(b) => b,
             None => {
@@ -4361,7 +4643,42 @@ async fn receive_all(
                 if let Some(cap) = ctx.opts.cap().filter(|c| overlap < *c && ctx.ftp.is_none()) {
                     to = to.min(from - overlap + cap);
                 }
-                let (b, end) = request(ctx, target, from - overlap, to).await?;
+                let mut attempts = 0;
+                let (b, end) = loop {
+                    let mut replacement = None;
+                    if let Some(pool) = pool {
+                        let mut opts = ctx.opts.clone();
+                        cancellable(&ctx.cancel, pool.select(&mut opts)).await?;
+                        if opts.proxy != ctx.opts.proxy
+                            || opts.connect_timeout != ctx.opts.connect_timeout
+                            || opts.read_timeout != ctx.opts.read_timeout
+                        {
+                            replacement = Some(client(
+                                &opts,
+                                &target.url,
+                                &ctx.as_get,
+                                ctx.shared.seen.get_or_init(Default::default),
+                            )?);
+                        }
+                        routed = Some(opts.proxy);
+                    }
+                    let result = request(
+                        ctx,
+                        target,
+                        from - overlap,
+                        to,
+                        replacement.as_ref().unwrap_or(&ctx.client),
+                    )
+                    .await;
+                    if let (Some(pool), Some(proxy), Err(e)) = (pool, &routed, &result)
+                        && attempts < crate::smart_proxy::MAX_SWITCHES
+                        && pool.failed(proxy, e).await
+                    {
+                        attempts += 1;
+                        continue;
+                    }
+                    break result?;
+                };
                 if end <= from {
                     return Err(Error::ShortBody);
                 }
@@ -4369,7 +4686,18 @@ async fn receive_all(
                 b
             }
         };
-        match receive(ctx, id, b, from, to, overlap, whole).await? {
+        let result = receive(ctx, id, b, from, to, overlap, whole).await;
+        if let Some(pool) = pool {
+            let proxy = routed.as_ref().unwrap_or(&ctx.opts.proxy);
+            match &result {
+                Ok(Received::Lost) => {}
+                Ok(_) => pool.completed(proxy).await,
+                Err(e) => {
+                    pool.failed(proxy, e).await;
+                }
+            }
+        }
+        match result? {
             Received::Complete(end) => return Ok(Some(end)),
             Received::Lost => return Ok(None),
             // The response covered only part of the segment. Keep going without retry backoff.
@@ -4395,7 +4723,13 @@ enum Received {
 
 /// `GET` bytes `[from, to)`; checks the server returned exactly that range of the same file.
 /// FTP: `REST from` and `RETR`.
-async fn request(ctx: &Ctx, target: &Target, from: u64, to: u64) -> Result<(Body, u64), Error> {
+async fn request(
+    ctx: &Ctx,
+    target: &Target,
+    from: u64,
+    to: u64,
+    route: &Client,
+) -> Result<(Body, u64), Error> {
     if let Some(site) = &ctx.ftp {
         return match cancellable(&ctx.cancel, site.open_at(from, Some(ctx.size))).await {
             Ok(t) => {
@@ -4437,7 +4771,7 @@ async fn request(ctx: &Ctx, target: &Target, from: u64, to: u64) -> Result<(Body
         }
         None => {
             let mut req = build(
-                &ctx.client,
+                route,
                 target.url.clone(),
                 target.post.as_ref(),
                 &target.headers,
@@ -6370,5 +6704,139 @@ mod tests {
                 "{old} -> {target}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn cached_download_keeps_downloads_folder_clean_until_finished_and_resumes() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let body: Vec<u8> = (0..(256 * 1024)).map(|i| (i % 251) as u8).collect();
+        let data = body.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut hit = 0usize;
+            while let Ok((stream, _)) = listener.accept().await {
+                let data = data.clone();
+                let current_hit = hit;
+                hit += 1;
+                tokio::spawn(async move {
+                    let mut stream = BufReader::new(stream);
+                    let mut req = String::new();
+                    while !req.ends_with("\r\n\r\n") {
+                        if stream.read_line(&mut req).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                    }
+                    let range = req.lines().find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("range: bytes=")
+                            .map(|r| r.trim().to_owned())
+                    });
+                    let (start, end, partial) = match range.as_deref() {
+                        Some(r) => {
+                            let (a, b) = r.split_once('-').unwrap();
+                            let a: usize = a.parse().unwrap();
+                            let b: usize = if b.is_empty() {
+                                data.len() - 1
+                            } else {
+                                b.parse::<usize>().unwrap().min(data.len() - 1)
+                            };
+                            (a, b, true)
+                        }
+                        None => (0, data.len() - 1, false),
+                    };
+                    let slice = &data[start..=end];
+                    let header = if partial {
+                        format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nETag: \"cache-v1\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len(),
+                            slice.len()
+                        )
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nETag: \"cache-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            slice.len()
+                        )
+                    };
+                    let sock = stream.get_mut();
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    if current_hit == 0 {
+                        // Send first chunk slowly so we can cancel mid-flight cleanly.
+                        let first = slice.len().min(32 * 1024);
+                        let _ = sock.write_all(&slice[..first]).await;
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    } else {
+                        let _ = sock.write_all(slice).await;
+                    }
+                });
+            }
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let downloads = root.path().join("Downloads");
+        let cache = root.path().join("cache");
+        std::fs::create_dir_all(&downloads).unwrap();
+        let dest = downloads.join("sample.bin");
+        let url = Url::parse(&format!("http://{addr}/sample.bin")).unwrap();
+        let opts = Options {
+            mega_cache: Some(cache.clone()),
+            max_connections: 1,
+            save_interval: Duration::from_millis(50),
+            ..Default::default()
+        };
+
+        let dl = Download::start(
+            Request {
+                url: url.clone(),
+                headers: HeaderMap::new(),
+                dest: Destination::File(dest.clone()),
+            },
+            opts.clone(),
+        );
+        let started = std::time::Instant::now();
+        while dl.snapshot().downloaded < 16 * 1024 && started.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(dl.snapshot().downloaded > 0);
+        dl.cancel();
+        let _ = dl.wait().await;
+
+        let dl_entries: Vec<_> = std::fs::read_dir(&downloads)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            dl_entries.is_empty(),
+            "downloads folder must stay clean while downloading: {dl_entries:?}"
+        );
+        let base = work_base(&url, &dest, &opts);
+        assert!(naming::part_path(&base).exists(), "cached .odm.part exists");
+        assert!(state_path(&base).exists(), "cached .odm.json exists");
+
+        let resumed = Download::resume_or_start(
+            state_path(&dest),
+            Request {
+                url,
+                headers: HeaderMap::new(),
+                dest: Destination::File(dest.clone()),
+            },
+            opts,
+            None,
+            0,
+        );
+        let out = tokio::time::timeout(Duration::from_secs(10), resumed.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.path, dest);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert!(
+            !naming::part_path(&base).exists(),
+            "cached .odm.part cleaned"
+        );
+        assert!(!state_path(&base).exists(), "cached .odm.json cleaned");
+        server.abort();
     }
 }

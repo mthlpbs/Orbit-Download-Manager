@@ -20,6 +20,24 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+/// Explicit route for one file. Credentials stay in the desktop profile vault.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum FileRoute {
+    #[default]
+    Inherit,
+    Direct,
+    System,
+    Saved(u64),
+    Custom(String),
+    Smart,
+}
+
+impl FileRoute {
+    pub fn is_inherit(&self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+}
+
 /// A request to the running app.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -100,6 +118,12 @@ pub struct Command {
     /// That proxy asked the browser for a login, which the extension that set it answers with
     /// its own: no other program can have it.
     pub proxy_login: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub choose_proxy: bool,
+    #[serde(skip_serializing_if = "FileRoute::is_inherit")]
+    #[schemars(skip)]
+    pub file_route: FileRoute,
     /// Automation API (off by default, beyond IDM): `"list"` asks for every download as JSON.
     pub query: Option<String>,
     /// Automation API: turn it on or off.

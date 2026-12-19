@@ -68,6 +68,100 @@ impl DebridAccount {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyProfile {
+    pub id: u64,
+    pub name: String,
+    pub endpoint: String,
+    pub user: String,
+    #[serde(with = "sealed")]
+    pub password: String,
+}
+
+impl std::fmt::Debug for ProxyProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyProfile")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterDownload {
+    #[default]
+    Nothing,
+    OpenFile,
+    OpenFolder,
+    ExitOrbit,
+    Shutdown,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SmartProxySettings {
+    #[serde(with = "sealed")]
+    pub list: String,
+    pub random: bool,
+    pub refresh_minutes: u64,
+    pub ban_seconds: u64,
+    pub timeout_seconds: u64,
+    pub reset: bool,
+    pub force: bool,
+}
+
+impl std::fmt::Debug for SmartProxySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmartProxySettings")
+            .field("random", &self.random)
+            .field("refresh_minutes", &self.refresh_minutes)
+            .field("ban_seconds", &self.ban_seconds)
+            .field("timeout_seconds", &self.timeout_seconds)
+            .field("reset", &self.reset)
+            .field("force", &self.force)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for SmartProxySettings {
+    fn default() -> Self {
+        let c = odm_engine::smart_proxy::Config::default();
+        Self {
+            list: c.list,
+            random: c.random,
+            refresh_minutes: c.refresh_minutes,
+            ban_seconds: c.ban_seconds,
+            timeout_seconds: c.timeout_seconds,
+            reset: c.reset,
+            force: c.force,
+        }
+    }
+}
+
+impl SmartProxySettings {
+    pub fn to_engine(&self) -> odm_engine::smart_proxy::Config {
+        odm_engine::smart_proxy::Config {
+            list: self.list.clone(),
+            random: self.random,
+            refresh_minutes: self.refresh_minutes,
+            ban_seconds: self.ban_seconds,
+            timeout_seconds: self.timeout_seconds,
+            reset: self.reset,
+            force: self.force,
+        }
+    }
+}
+
+/// Keep credentials out of addresses, history and logs. Require an explicit nonzero port.
+pub fn endpoint(input: &str) -> Option<String> {
+    match odm_engine::smart_proxy::parse(input)? {
+        odm_engine::Proxy::Manual {
+            url, login: None, ..
+        } => Some(url),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -87,6 +181,10 @@ pub struct Settings {
     /// Beyond IDM (issue #12): "Allow more than 32 connections" raises the ceiling of that
     /// number and of the exceptions from `MAX_CONNECTIONS` to `MAX_CONNECTIONS_UNLOCKED`.
     pub many_connections: bool,
+    /// Action performed automatically when a download finishes (default: Nothing).
+    pub after_download: AfterDownload,
+    /// Smart Proxy pool configured in Options → Proxy / Socks and used per-download.
+    pub smart_proxy: SmartProxySettings,
     /// Show the "Download complete" dialog (Options → Downloads).
     pub show_complete: bool,
     /// Download complete snoozed until then (unix seconds; its window's Snooze menu, #741):
@@ -231,6 +329,9 @@ pub struct Settings {
     pub user_agent: String,
     /// Connection: per-server connection limits (server, number).
     pub conn_exceptions: Vec<(String, u32)>,
+    /// Saved choices remain available without changing the default connection.
+    pub proxy_profiles: Vec<ProxyProfile>,
+    pub last_proxy_id: u64,
     /// Proxy / Socks: 0 none, 1 system, 2 automatic script, 3 manual.
     pub proxy_from_browser: bool,
     pub proxy_mode: u8,
@@ -430,6 +531,8 @@ impl Default for Settings {
             global_only_active: false,
             max_connections: 8,
             many_connections: false,
+            after_download: AfterDownload::Nothing,
+            smart_proxy: SmartProxySettings::default(),
             show_complete: true,
             complete_snoozed_until: None,
             double_click_open: false,
@@ -456,7 +559,7 @@ impl Default for Settings {
             helpers_asked: false,
             extension_never_ask: false,
             clipboard_autostart: true,
-            minimize_to_tray: true,
+            minimize_to_tray: false,
             close_to_tray: true,
             keep_private_downloads: false,
             show_hide_hotkey: String::new(),
@@ -493,6 +596,8 @@ impl Default for Settings {
             user_agent: String::new(),
             conn_exceptions: Vec::new(),
             proxy_from_browser: true,
+            proxy_profiles: Vec::new(),
+            last_proxy_id: 0,
             proxy_mode: 0,
             proxy_script: String::new(),
             proxy_host: String::new(),
@@ -615,6 +720,18 @@ impl Settings {
                 )
             },
             &self.proxy_pass,
+        );
+        for (source, dest) in self.proxy_profiles.iter().zip(&mut disk.proxy_profiles) {
+            dest.password = kept(
+                format!("profile/{}", source.id),
+                &|| format!("Orbit Download Manager: {}", source.name),
+                &source.password,
+            );
+        }
+        disk.smart_proxy.list = kept(
+            "smart-proxy/list".into(),
+            &|| "Orbit Download Manager: Smart Proxy".to_owned(),
+            &self.smart_proxy.list,
         );
         disk.archive_passwords = kept(
             "archives/passwords".into(),
@@ -839,12 +956,48 @@ impl Settings {
         }
     }
 
+    /// Builds a fresh Smart Proxy pool for a single download from Settings.
+    pub fn smart_proxy_pool(&self) -> Result<odm_engine::smart_proxy::Pool, String> {
+        odm_engine::smart_proxy::Pool::new(self.smart_proxy.to_engine())
+    }
+
     /// The proxy for a download that came with `context` (#42): the browser's own, when it used
     /// one for it (a VPN or proxy extension, or its settings) and "Use proxy/socks from a
     /// browser's request" is on; else [`Self::proxy`]. A proxy the extension logs in to is
     /// refused (`browser_proxy_refused`), never replaced by a direct connection.
     pub fn proxy_for(&self, context: &odm_ipc::Command) -> odm_engine::Proxy {
         use odm_engine::Proxy;
+        use odm_ipc::FileRoute;
+        match &context.file_route {
+            FileRoute::Direct => return Proxy::None,
+            FileRoute::System => return Proxy::System,
+            FileRoute::Custom(address) => {
+                return Proxy::Manual {
+                    url: address.clone(),
+                    login: None,
+                    http: true,
+                    https: true,
+                };
+            }
+            FileRoute::Saved(id) => {
+                if let Some(p) = self.proxy_profiles.iter().find(|p| p.id == *id) {
+                    return Proxy::Manual {
+                        url: p.endpoint.clone(),
+                        login: (!p.user.is_empty()).then(|| (p.user.clone(), p.password.clone())),
+                        http: true,
+                        https: true,
+                    };
+                }
+                // A removed profile is rejected before dispatch. Never fall back to direct.
+                return Proxy::Manual {
+                    url: String::new(),
+                    login: None,
+                    http: true,
+                    https: true,
+                };
+            }
+            FileRoute::Inherit | FileRoute::Smart => {}
+        }
         if self.proxy_from_browser {
             if let Some(url) = &context.proxy {
                 return Proxy::Manual {
@@ -867,6 +1020,24 @@ impl Settings {
     /// VPN or proxy extension gives, which ODM can't have. Going around it would show the
     /// user's own address, so the download stops and says so.
     pub fn browser_proxy_refused(&self, context: &odm_ipc::Command) -> Option<String> {
+        use odm_ipc::FileRoute;
+        match &context.file_route {
+            FileRoute::Saved(id)
+                if !self
+                    .proxy_profiles
+                    .iter()
+                    .any(|p| p.id == *id && endpoint(&p.endpoint).is_some()) =>
+            {
+                return Some(
+                    crate::i18n::t("Saved proxy unavailable. Choose another proxy.").to_owned(),
+                );
+            }
+            FileRoute::Custom(url) if endpoint(url).is_none() => {
+                return Some(crate::i18n::t("Enter a proxy address and port").to_owned());
+            }
+            FileRoute::Inherit => {}
+            _ => return None,
+        }
         (self.proxy_from_browser && context.proxy_login).then(|| {
             // i18n: an error: the browser's VPN or proxy extension logs in to its proxy itself, and ODM can't; Options → Proxy / Socks → Network adapter is where an adapter can be chosen
             crate::i18n::t(
@@ -1189,6 +1360,115 @@ pub fn own_net() -> odm_engine::Options {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn a_file_proxy_is_explicit_and_removing_it_never_selects_direct() {
+        use super::*;
+        use odm_engine::Proxy;
+        use odm_ipc::{Command, FileRoute};
+        let mut s = Settings::default();
+        s.proxy_from_browser = true;
+        let mut c = Command {
+            proxy: Some("http://browser:80".into()),
+            ..Default::default()
+        };
+        assert!(matches!(s.proxy_for(&c),Proxy::Manual{url,..} if url=="http://browser:80"));
+        c.file_route = FileRoute::Direct;
+        assert_eq!(s.proxy_for(&c), Proxy::None);
+        c.file_route = FileRoute::System;
+        assert_eq!(s.proxy_for(&c), Proxy::System);
+        s.proxy_profiles.push(ProxyProfile {
+            id: 5,
+            name: "Office".into(),
+            endpoint: "socks5h://proxy.test:1080".into(),
+            user: "test".into(),
+            password: "test-password".into(),
+        });
+        c.file_route = FileRoute::Saved(5);
+        assert!(s.browser_proxy_refused(&c).is_none());
+        assert!(
+            matches!(s.proxy_for(&c),Proxy::Manual{url,login:Some(_),http:true,https:true} if url=="socks5h://proxy.test:1080")
+        );
+        assert!(!serde_json::to_string(&c).unwrap().contains("test-password"));
+        s.proxy_profiles.clear();
+        assert!(s.browser_proxy_refused(&c).is_some());
+        assert_ne!(s.proxy_for(&c), Proxy::None);
+    }
+
+    #[tokio::test]
+    async fn file_proxy_handles_probe_and_download() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", server.local_addr().unwrap());
+        let file = "http://orbit-fixture.invalid/file.bin";
+        let proxy = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (stream, _) = server.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request = String::new();
+                loop {
+                    let n = stream.read_line(&mut request).await.unwrap();
+                    assert_ne!(n, 0);
+                    if request.ends_with("\r\n\r\n") {
+                        break;
+                    }
+                }
+                assert!(request.starts_with(&format!("GET {file} ")));
+                stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\norbit").await.unwrap();
+            }
+        });
+        let s = super::Settings::default();
+        let context = odm_ipc::Command {
+            file_route: odm_ipc::FileRoute::Custom(address),
+            ..Default::default()
+        };
+        let opts = odm_engine::Options {
+            proxy: s.proxy_for(&context),
+            ..Default::default()
+        };
+        let url = url::Url::parse(file).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            let info = odm_engine::probe(url.clone(), Default::default(), &opts)
+                .await
+                .unwrap();
+            assert_eq!(info.size, Some(5));
+            odm_engine::fetch(url, &path, opts, |_, _| {})
+                .await
+                .unwrap();
+            proxy.await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"orbit");
+    }
+
+    #[test]
+    fn custom_routes_do_not_store_embedded_credentials() {
+        use super::endpoint;
+        assert_eq!(
+            endpoint(" localhost:8080 ").as_deref(),
+            Some("http://localhost:8080")
+        );
+        assert_eq!(
+            endpoint("socks5h://[::1]:1080").as_deref(),
+            Some("socks5h://[::1]:1080")
+        );
+        for input in [
+            "https://a:b@host:443",
+            "file://test:80",
+            "host",
+            "host:0",
+            "host:65536",
+            "host:8/a",
+            "http://:80",
+            "host:8?query",
+            "host:8#fragment",
+        ] {
+            assert!(endpoint(input).is_none(), "{input}");
+        }
+    }
 
     /// #668: the User-Agent for links added by hand is the default browser's unless one is set.
     /// Saved before, ODM's former default (Internet Explorer 11's) or nothing reads as automatic;

@@ -321,14 +321,13 @@ fn replaced(items: &[Item], id: u64, yt_dlp: bool) -> Option<crate::deleter::Doo
         .then(|| LeftoverSearch::of(items, id, true))
         .flatten()
         .map(|s| Box::new(move || s.find()) as crate::deleter::Later);
-    let later = if odm_engine::mega::is_mega(&item.url) {
-        let cache = model::mega_cache_dir();
-        let base = odm_engine::mega::cache_base(&item.url, &item.dest, cache.as_deref());
+    let later = if let Some(cache) = model::mega_cache_dir() {
+        let base = odm_engine::mega::cache_base(&item.url, &item.dest, Some(&cache));
         Some(Box::new(move || {
-            vec![
-                odm_engine::state::state_path(&base),
-                odm_engine::naming::part_path(&base),
-            ]
+            let mut found = later.map_or_else(Vec::new, |f| f());
+            found.push(odm_engine::state::state_path(&base));
+            found.push(odm_engine::naming::part_path(&base));
+            found
         }) as crate::deleter::Later)
     } else {
         later
@@ -2636,6 +2635,9 @@ impl App {
                 crate::i18n::mark("with Add URL")
             },
         );
+        if let Some(item) = self.item(id) {
+            item.smart_proxy = fi.smart_pool.clone();
+        }
         self.name_guessed(id, fi.name_guessed());
         self.set_direct(id, fi.direct);
         self.number_at_start(id);
@@ -2673,6 +2675,8 @@ impl App {
             .map(|i| i.dest.clone());
         fi.set_early_place(own);
         if fi.require_start
+            || fi.context.choose_proxy
+            || fi.context.file_route == ipc::FileRoute::Smart
             || !self.settings.start_immediately
             || fi.early.is_some()
             || !fi.probed()
@@ -2879,6 +2883,7 @@ impl App {
         // The page it was started from (#607), whole: Refresh download address opens it.
         item.page = context.page_url.clone().filter(|p| !p.is_empty());
         item.private_window = context.private;
+        item.file_route = context.file_route.clone();
         item.context = context;
         self.items.push(item);
         self.dirty = true;
@@ -3896,7 +3901,6 @@ impl App {
         let cached: std::collections::HashMap<PathBuf, PathBuf> = self
             .items
             .iter()
-            .filter(|i| odm_engine::mega::is_mega(&i.url))
             .map(|i| {
                 (
                     i.dest.clone(),
@@ -4110,20 +4114,28 @@ impl App {
         if !fresh && !self.claim_place(id, show) {
             return;
         }
-        let Some((url, login, context, own_limit, checksum, direct)) = self.item(id).map(|i| {
-            (
-                i.url.clone(),
-                i.login.clone(),
-                i.context.clone(),
-                i.own_limit,
-                i.checksum.clone(),
-                i.direct,
-            )
-        }) else {
+        let Some((url, login, context, own_limit, checksum, direct, smart_proxy)) =
+            self.item(id).map(|i| {
+                (
+                    i.url.clone(),
+                    i.login.clone(),
+                    i.context.clone(),
+                    i.own_limit,
+                    i.checksum.clone(),
+                    i.direct,
+                    i.smart_proxy.clone(),
+                )
+            })
+        else {
             return;
         };
         // The browser's proxy needs its VPN extension's own login (#42): said, never bypassed.
-        if let Some(why) = self.settings.browser_proxy_refused(&context) {
+        let missing = context.file_route == ipc::FileRoute::Smart && smart_proxy.is_none();
+        if let Some(why) = self.settings.browser_proxy_refused(&context).or_else(|| {
+            missing.then(|| {
+                crate::i18n::t("Smart Proxy unavailable. Add this download again.").to_owned()
+            })
+        }) {
             if let Some(item) = self.item(id) {
                 item.status = Status::Error;
                 item.error = Some(why);
@@ -4141,6 +4153,7 @@ impl App {
         // The file's own remembered limit, else the Speed Limiter's.
         opts.speed_limit = own_limit.or(self.settings.speed_limit());
         opts.checksum = checksum;
+        opts.smart_proxy = smart_proxy;
         let Some(item) = self.item(id) else { return };
         // The file at its place, chosen to be replaced (#1088): replaced as it completes, on a
         // first start and on a resume alike. A place moved since doesn't replace anything.
@@ -4462,14 +4475,13 @@ impl App {
             // is said if it can't go (open in a player); the row leaves the list all the same.
             let later = LeftoverSearch::of(&self.items, id, false)
                 .map(|s| Box::new(move || s.find()) as crate::deleter::Later);
-            let later = if odm_engine::mega::is_mega(&i.url) {
-                let cache = model::mega_cache_dir();
-                let base = odm_engine::mega::cache_base(&i.url, &i.dest, cache.as_deref());
+            let later = if let Some(cache) = model::mega_cache_dir() {
+                let base = odm_engine::mega::cache_base(&i.url, &i.dest, Some(&cache));
                 Some(Box::new(move || {
-                    vec![
-                        odm_engine::state::state_path(&base),
-                        odm_engine::naming::part_path(&base),
-                    ]
+                    let mut found = later.map_or_else(Vec::new, |f| f());
+                    found.push(odm_engine::state::state_path(&base));
+                    found.push(odm_engine::naming::part_path(&base));
+                    found
                 }) as crate::deleter::Later)
             } else {
                 later
@@ -5021,8 +5033,13 @@ impl App {
         let can_hide = !crate::unix::on_wayland();
         #[cfg(not(target_os = "linux"))]
         let can_hide = true;
+        let downloading = self
+            .items
+            .iter()
+            .any(|i| i.live.is_some() || i.status == Status::Downloading);
         let wanted = self.tray.is_some()
             && self.settings.minimize_to_tray
+            && !downloading
             && can_hide
             && !self.exiting
             && self.tray_icon() != crate::tray::Icon::Gone;
@@ -5354,21 +5371,26 @@ impl App {
             return;
         };
         let cache_root = model::mega_cache_dir();
-        let state = self
+        let cached_state = self
             .items
             .iter()
-            .find(|i| i.id == id && odm_engine::mega::is_mega(&i.url))
-            .map(|i| {
+            .find(|i| i.id == id)
+            .zip(cache_root.as_deref())
+            .map(|(i, cache)| {
                 odm_engine::state::state_path(&odm_engine::mega::cache_base(
                     &i.url,
                     &place,
-                    cache_root.as_deref(),
+                    Some(cache),
                 ))
-            })
-            .unwrap_or_else(|| odm_engine::state::state_path(&place));
+            });
+        let legacy_state = odm_engine::state::state_path(&place);
 
         self.deleter.rewrite(&place, move || {
-            if let Ok(mut saved) = odm_engine::state::ResumeState::load(&state) {
+            let state = cached_state
+                .as_deref()
+                .filter(|p| p.exists())
+                .unwrap_or(&legacy_state);
+            if let Ok(mut saved) = odm_engine::state::ResumeState::load(state) {
                 if rerouted {
                     saved.final_url = saved.url.clone();
                 }
@@ -5376,7 +5398,7 @@ impl App {
                     saved.final_url = target.unwrap_or_else(|| url.clone());
                     saved.url = url;
                 }
-                let _ = saved.write(&state);
+                let _ = saved.write(state);
             }
         });
     }
@@ -8758,12 +8780,52 @@ impl App {
         if Some(id) == early {
             return;
         }
+        self.apply_after_download(id);
         // One of a group: its summary speaks for it (#766).
         if self.group_finished.remove(&id) {
             return;
         }
         if self.settings.show_complete && this_file {
             self.complete_window(id);
+        }
+    }
+
+    fn apply_after_download(&mut self, id: u64) {
+        use crate::settings::AfterDownload;
+        let action = self.settings.after_download;
+        if action == AfterDownload::Nothing {
+            return;
+        }
+        let any_running = self.items.iter().any(|i| i.id != id && i.live.is_some());
+        match action {
+            AfterDownload::Nothing => {}
+            AfterDownload::OpenFile => {
+                if let Some(i) = self.items.iter().find(|i| i.id == id) {
+                    crate::dialogs::open_download(&i.dest, i.moved_away);
+                }
+            }
+            AfterDownload::OpenFolder => {
+                if let Some(i) = self.items.iter().find(|i| i.id == id) {
+                    crate::dialogs::show_in_folder(&i.dest);
+                }
+            }
+            AfterDownload::ExitOrbit if !any_running => {
+                self.when_done(crate::queue::WhenDone {
+                    hang_up: false,
+                    exit: true,
+                    turn_off: None,
+                    force: false,
+                });
+            }
+            AfterDownload::Shutdown if !any_running => {
+                self.when_done(crate::queue::WhenDone {
+                    hang_up: false,
+                    exit: false,
+                    turn_off: Some(crate::queue::TurnOff::ShutDown),
+                    force: false,
+                });
+            }
+            _ => {}
         }
     }
 
@@ -10645,6 +10707,11 @@ impl App {
             return;
         }
         let direct = crate::debrid::browser_started(&context);
+        let mut context = context;
+        // Give the user a route choice before sending any HTTP request for this file.
+        if matches!(new.url.scheme(), "http" | "https") && context.name.is_none() {
+            context.choose_proxy = true;
+        }
         let request = self.request_parts(&new.url, new.login.as_ref(), &context, direct);
         let mut fi = FileInfo::new(
             new,
@@ -12541,7 +12608,7 @@ impl App {
             // The downloads waiting their turn behind this one (a browser selection's arrive
             // one by one): Cancel asks whether they are cancelled too (#394).
             fi.waiting = self.file_info_waiting.len();
-            let out = fi.show(ctx, &mut self.icons);
+            let out = fi.show(ctx, &mut self.icons, &self.settings);
             if std::mem::take(&mut fi.new_category) {
                 self.category_for_file_info = true;
                 self.run(Cmd::AddCategory, None, ctx);
@@ -12560,9 +12627,11 @@ impl App {
             // that download is the old one's. It goes; the new one starts early in its turn
             // (start_early).
             if let Some(id) = fi.early
-                && self
-                    .item(id)
-                    .is_some_and(|i| i.url != fi.url || i.direct != fi.direct)
+                && self.item(id).is_some_and(|i| {
+                    i.url != fi.url
+                        || i.direct != fi.direct
+                        || i.context.file_route != fi.context.file_route
+                })
             {
                 self.stop(id);
                 self.after_stop.push((id, None));
@@ -12637,7 +12706,6 @@ impl App {
                 p.host = Some(self.torrent_host.clone());
             }
             p.tray = tray;
-            p.minimize_to_tray = self.settings.minimize_to_tray;
             p.main_shown = !self.hidden;
             // Hidden: not shown (its window is gone) until the tray or the list brings it back.
             if p.hidden && tray {

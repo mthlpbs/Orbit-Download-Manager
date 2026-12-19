@@ -121,6 +121,7 @@ fn load_from(p: &Path, empty: Loaded) -> Loaded {
             for i in &mut f.items {
                 // The page it came from is sent again (#795): the browser's other context
                 // (cookies, User-Agent) is memory only.
+                i.context.file_route = i.file_route.clone();
                 i.context.referer = i.referer.clone();
                 // Older waiting rows have no attempt date. Use their queued date so they
                 // participate in Last Try Date sorting before their first download.

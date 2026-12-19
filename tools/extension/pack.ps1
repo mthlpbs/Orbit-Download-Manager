@@ -1,4 +1,4 @@
-# Builds the browser extension for each browser family from extension/ (one background.js):
+﻿# Builds the browser extension for each browser family from extension/ (one background.js):
 #   target/extension/chromium/  - manifest.json (Chrome, Edge, Brave, Opera, Vivaldi; load unpacked)
 #   target/extension/firefox/   - manifest.firefox.json as manifest.json
 #   target/extension/odm-chromium.zip - the chromium folder, zipped (a release download: unzip it
@@ -78,4 +78,35 @@ foreach ($pair in @(@("chromium", "odm-chromium.zip"), @("firefox", "odm-firefox
     }
   } finally { $archive.Dispose() }
 }
-"built $out (chromium, firefox, chrome-store, odm-chromium.zip, odm-firefox.xpi, odm-chrome-store.zip; version $version)"
+# Pack the chrome-store folder (no embedded "key") into target/extension/odm-chromium.crx using
+# Chrome (or Edge as fallback). The signing key stays in target/extension/odm-chromium.pem (never
+# committed) so rebuilds keep the same CRX extension ID.
+$browser = @(
+  "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe",
+  "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+  "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+  "${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe"
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+$crxOut = Join-Path $out "odm-chromium.crx"
+if ($browser) {
+  $pem = Join-Path $out "odm-chromium.pem"
+  $genCrx = Join-Path $out "chrome-store.crx"
+  $genPem = Join-Path $out "chrome-store.pem"
+  if (Test-Path -LiteralPath $genCrx) { Remove-Item -LiteralPath $genCrx -Force }
+  if (Test-Path -LiteralPath $genPem) { Remove-Item -LiteralPath $genPem -Force }
+  $packArgs = @("--pack-extension=$store")
+  if (Test-Path -LiteralPath $pem) {
+    $packArgs += "--pack-extension-key=$pem"
+  }
+  $proc = Start-Process -FilePath $browser -ArgumentList $packArgs -Wait -PassThru -WindowStyle Hidden
+  if ($proc.ExitCode -ne 0) { throw "browser --pack-extension failed with exit code $($proc.ExitCode)" }
+  for ($i = 0; $i -lt 20 -and -not (Test-Path -LiteralPath $genCrx); $i++) { Start-Sleep -Milliseconds 250 }
+  if (-not (Test-Path -LiteralPath $genCrx)) { throw "browser did not produce $genCrx" }
+  if (Test-Path -LiteralPath $genPem) { Move-Item -LiteralPath $genPem -Destination $pem -Force }
+  $magic = [IO.File]::ReadAllBytes($genCrx)[0..3]
+  if ([Text.Encoding]::ASCII.GetString($magic) -ne "Cr24") { throw "generated CRX missing Cr24 header" }
+  Move-Item -LiteralPath $genCrx -Destination $crxOut -Force
+} else {
+  Write-Warning "Chrome/Edge not found; skipping odm-chromium.crx"
+}
+"built $out (chromium, firefox, chrome-store, odm-chromium.zip, odm-firefox.xpi, odm-chrome-store.zip, odm-chromium.crx; version $version)"

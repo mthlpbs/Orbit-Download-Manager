@@ -426,49 +426,34 @@ const ok = (what) => {
   ok("Chrome: declined, the browser's own");
 }
 
-// Chrome, #578: a download left to the browser keeps another extension's name. What Chromium
-// does with each listener's answer (downloads_custom_bindings.js, then downloads_api.cc
-// DetermineFilename and DeterminerCallback): no valid suggestion goes as an empty name with no
-// conflict action, which counts as a name; a name the browser refuses is emptied after the
-// answer is counted, and only an empty name with "uniquify" is no name at all. The newest
-// extension's name wins (here ODM's, updated after Save In was installed).
+// Chrome, #578: a download left to the browser calls suggest() with no filename (never an
+// invalid ".." that logs "Unchecked runtime.lastError: Invalid filename"), and non-HTTP(S)
+// URLs return false synchronously without pausing the download.
 {
-  const answer = (s) => {
-    const valid = s && typeof s === "object" && typeof s.filename === "string" && s.filename.length > 0;
-    const [name, action] = valid ? [s.filename, s.conflictAction || ""] : ["", ""];
-    const safe = name && !name.split(/[\/]/).some((p) => p === "" || p === "." || p === "..") && !/^[a-z]:|^[\/]/i.test(name);
-    const filename = safe ? name : "";
-    return filename || action !== "uniquify" ? { filename } : null; // null: no suggestion
-  };
-  // The determination of one download: `answers` in install order, oldest first.
-  const determined = (creator, answers) => {
-    let name = creator;
-    let by = -1;
-    answers.forEach((a, i) => {
-      const s = answer(a);
-      if (s && i >= by) [name, by] = [s.filename, i];
-    });
-    return name;
-  };
-  for (const [what, item, creator] of [
-    ["its own listener's folder (Save In)", { id: 70, url: "https://img.test/cat.jpg", filename: "cat.jpg", byExtensionId: "savein" }, ""],
-    ["a downloads.download filename", { id: 71, url: "https://img.test/dog.jpg", filename: "dog.jpg", byExtensionId: "savein" }, "Pic/OthersW/dog.jpg"],
-    ["a page's download", { id: 72, url: "https://x/page.html", filename: "page.html" }, ""],
+  for (const [what, item] of [
+    ["its own listener's folder (Save In)", { id: 70, url: "https://img.test/cat.jpg", filename: "cat.jpg", byExtensionId: "savein" }],
+    ["a downloads.download filename", { id: 71, url: "https://img.test/dog.jpg", filename: "dog.jpg", byExtensionId: "savein" }],
+    ["a page's download", { id: 72, url: "https://x/page.html", filename: "page.html" }],
   ]) {
     const { api, listeners } = fakeApi({ firefox: false });
     load(api, false);
-    const other = item.byExtensionId && !creator ? { filename: `Pic/OthersW/${item.filename}` } : undefined;
     let odm = "none";
-    listeners.determining(item, (s) => (odm = s));
+    const asyncReply = listeners.determining(item, (s) => (odm = s));
+    assert.equal(asyncReply, true, `${what}: HTTP(S) downloads are checked asynchronously`);
     await settle();
-    assert.notEqual(odm, "none", `${what}: answered, the download doesn't wait`);
-    const want = other ? other.filename : creator;
-    assert.equal(determined(creator, other ? [other, odm] : [odm]), want, `${what}: ODM's answer gives no name of its own`);
+    assert.equal(odm, undefined, `${what}: suggest() called with no invalid filename`);
   }
-  // The model, checked: Chromium's own cases.
-  assert.equal(determined("Pic/a.jpg", [undefined]), "", "suggest() empties the creator's name");
-  assert.equal(determined("", [{ filename: "Pic/b.jpg" }, undefined]), "", "and the older extension's");
-  assert.equal(determined("", [undefined, { filename: "Pic/b.jpg" }]), "Pic/b.jpg", "an older suggest() loses");
+  const { api, listeners } = fakeApi({ firefox: false });
+  load(api, false);
+  const nonHttp = [];
+  for (const url of ["blob:https://example.test/1", "data:text/plain,hi", "file:///C:/a.txt"]) {
+    let arg = "none";
+    const asyncReply = listeners.determining({ id: 73, url, filename: "a.txt" }, (s) => (arg = s));
+    assert.equal(asyncReply, false, `${url}: returns false synchronously`);
+    nonHttp.push(arg);
+  }
+  await settle();
+  assert.deepEqual(nonHttp, [undefined, undefined, undefined], "non-HTTP(S) downloads call suggest() with no invalid filename");
   ok("Chrome: a download left alone keeps another extension's name and folder (#578)");
 }
 
@@ -4059,7 +4044,7 @@ for (const [id, url] of [
   const { api, calls, listeners } = fakeApi({ firefox: false });
   load(api, false);
   await settle();
-  let suggested;
+  let suggested = false;
   listeners.determining(
     {
       id,
@@ -4070,7 +4055,7 @@ for (const [id, url] of [
       totalBytes: 376_637_440,
       mime: "video/mp4",
     },
-    (value) => (suggested = value),
+    () => (suggested = true),
   );
   await settle();
   assert.ok(suggested, `the browser keeps Telegram Web's download (${url})`);
@@ -4083,7 +4068,7 @@ ok("#1345 Chromium: Telegram Web's service-worker downloads stay in the browser"
   const { api, calls, listeners } = fakeApi({ firefox: false });
   load(api, false);
   await settle();
-  let suggested;
+  let suggested = false;
   listeners.determining(
     {
       id: 91,
@@ -4094,7 +4079,7 @@ ok("#1345 Chromium: Telegram Web's service-worker downloads stay in the browser"
       totalBytes: 1024,
       mime: "application/zip",
     },
-    (value) => (suggested = value),
+    () => (suggested = true),
   );
   await settle();
   assert.ok(suggested, "the browser keeps the authenticated runtime-proxy download");

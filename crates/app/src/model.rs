@@ -583,6 +583,11 @@ pub struct Item {
     /// Request context from the browser (Referer, Cookie, User-Agent); memory only.
     #[serde(skip)]
     pub context: odm_ipc::Command,
+    /// Routing survives restarts separately from the volatile browser context.
+    #[serde(default)]
+    pub file_route: odm_ipc::FileRoute,
+    #[serde(default, with = "stored_pool", skip_serializing_if = "Option::is_none")]
+    pub smart_proxy: Option<odm_engine::smart_proxy::Pool>,
     /// What the Download complete window says besides (a video's subtitles the site refused,
     /// #68), in the interface language; memory only.
     #[serde(skip)]
@@ -1242,6 +1247,8 @@ impl Item {
             snap: None,
             login: None,
             context: Default::default(),
+            file_route: Default::default(),
+            smart_proxy: None,
             notices: Vec::new(),
             preloaded: None,
             side_files: Vec::new(),
@@ -1254,11 +1261,13 @@ impl Item {
     /// holds what it held at its last save, often nothing. As read beside the window at start
     /// while that holds (`state_here`), else from the disk.
     pub fn owns_resume_state(&self) -> bool {
-        if odm_engine::mega::is_mega(&self.url) {
-            let cache = mega_cache_dir();
-            let base = odm_engine::mega::cache_base(&self.url, &self.dest, cache.as_deref());
-            return odm_engine::state::ResumeState::load(&odm_engine::state::state_path(&base))
-                .is_ok_and(|s| s.url == self.url);
+        if let Some(cache) = mega_cache_dir() {
+            let base = odm_engine::mega::cache_base(&self.url, &self.dest, Some(&cache));
+            if odm_engine::state::ResumeState::load(&odm_engine::state::state_path(&base))
+                .is_ok_and(|s| s.url == self.url)
+            {
+                return true;
+            }
         }
         if let Some((at, here)) = &self.state_here
             && *at == self.dest
@@ -2854,5 +2863,28 @@ mod limit_tests {
             limiter_hint(Some(10 * KB), Some(500 * KB)).as_deref(),
             Some("Speed Limiter: 10 KB/sec per download, 500 KB/sec for all")
         );
+    }
+}
+
+// Only the file's configuration survives a restart, never live bans or connections.
+// Without Windows account protection leave the file blocked instead of saving secrets in clear text.
+mod stored_pool {
+    use crate::settings::sealed;
+    use odm_engine::smart_proxy::Pool;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(pool: &Option<Pool>, s: S) -> Result<S::Ok, S::Error> {
+        if let Some(pool) = pool {
+            let json = serde_json::to_string(pool.config()).map_err(serde::ser::Error::custom)?;
+            let protected = sealed::seal(&json);
+            if protected != json {
+                return s.serialize_str(&protected);
+            }
+        }
+        s.serialize_none()
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Pool>, D::Error> {
+        Ok(Option::<String>::deserialize(d)?
+            .and_then(|data| Pool::new(serde_json::from_str(&sealed::open(&data)).ok()?).ok()))
     }
 }

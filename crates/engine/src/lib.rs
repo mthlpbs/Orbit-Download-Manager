@@ -20,6 +20,7 @@ pub mod server;
 pub mod sites;
 #[doc(hidden)]
 pub mod slowdisk;
+pub mod smart_proxy;
 mod sparse;
 pub mod state;
 pub mod tls;

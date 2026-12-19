@@ -302,8 +302,6 @@ pub struct Progress {
     pub hidden: bool,
     /// A tray shows ODM's icon, so the window can be hidden there (set by the app each frame).
     pub tray: bool,
-    /// Options → General → "Minimize to the notification area": Minimize hides it there too.
-    pub minimize_to_tray: bool,
     /// ODM's main window is shown (set by the app each frame): the glide's frames draw it too.
     pub main_shown: bool,
     /// The speed limit holding the download back (set by the app each frame, #1191): its
@@ -368,7 +366,6 @@ impl Progress {
             host: None,
             hidden: false,
             tray: false,
-            minimize_to_tray: false,
             main_shown: true,
             limit: None,
             hang_up: false,
@@ -487,18 +484,11 @@ impl Progress {
         if let Some(p) = crate::dialogs::place(ctx, key, expanded) {
             builder = builder.with_position(p);
         }
-        // Running downloads stay on the taskbar. Paused windows may minimize to the tray.
-        let minimize_hides =
-            self.tray && self.minimize_to_tray && item.status != Status::Downloading;
         // The window, once its frame is applied (Windows: its caption parts go to its hit test).
         let action = ctx.show_viewport_immediate(vid, builder, |ui, _| {
             crate::dialogs::keyboard_to_click(ui.ctx());
             // Painted in the pass that closes it too (see dialogs::close_requested).
             let close = crate::dialogs::close_requested(ui);
-            if !close && minimize_hides && ui.ctx().input(|i| i.viewport().minimized == Some(true))
-            {
-                return Action::Hide;
-            }
             let action = egui::CentralPanel::no_frame()
                 .frame(egui::Frame::new().fill(winui::BG()))
                 .show(ui, |ui| {
@@ -536,7 +526,6 @@ impl Progress {
                     match caption {
                         Some(CaptionButton::Close) => Action::Close,
                         Some(CaptionButton::ToTray) => Action::Hide,
-                        Some(CaptionButton::Minimize) if minimize_hides => Action::Hide,
                         Some(CaptionButton::Minimize) => {
                             crate::dialogs::minimize(ui.ctx(), hwnd);
                             action

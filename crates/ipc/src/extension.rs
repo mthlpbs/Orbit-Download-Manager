@@ -4,6 +4,9 @@
 
 /// The extension's ID loaded unpacked (the public key in extension/manifest.json).
 pub const UNPACKED_ID: &str = "fkfgblheeckpmdnpbobhlbfcbloklcbn";
+/// The local `.crx` package's ID (packed from `target/extension/chrome-store` with the local
+/// `target/extension/odm-chromium.pem`).
+pub const CRX_ID: &str = "naheobmpmomgijdicngedgaodibjbldi";
 /// Its ID in the Chrome Web Store, which signs it with the store's own key
 /// (tools/extension/pack.ps1 leaves the manifest's key out of the store's copy). [`store_id`] is
 /// `None` while this is not a valid ID (a placeholder), and then nothing names it.
@@ -35,9 +38,11 @@ pub fn store_id() -> Option<&'static str> {
     valid_id(STORE_ID).then_some(STORE_ID)
 }
 
-/// The Chromium extensions the native host serves: unpacked, and each store's once listed.
+/// The Chromium extensions the native host serves: unpacked, the local CRX package, and each
+/// store's once listed.
 pub fn chromium_ids() -> Vec<&'static str> {
     std::iter::once(UNPACKED_ID)
+        .chain(valid_id(CRX_ID).then_some(CRX_ID))
         .chain(store_id())
         .chain(OTHER_STORE_IDS.into_iter().filter(|id| valid_id(id)))
         .collect()

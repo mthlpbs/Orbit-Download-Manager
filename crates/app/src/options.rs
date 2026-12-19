@@ -61,6 +61,54 @@ enum Sub {
     Pair,
     /// Archives → Archive passwords...: one password per line (#37).
     Passwords(String),
+    /// Proxy / Socks → Smart Proxy...: per-download rotating proxy pool settings.
+    SmartProxy(SmartProxyEdit),
+    /// Proxy / Socks → Saved Proxies...: named proxy profiles usable from Start Download.
+    ProxyProfiles(ProxyProfilesEdit),
+}
+
+struct SmartProxyEdit {
+    config: crate::settings::SmartProxySettings,
+    refresh: String,
+    ban: String,
+    timeout: String,
+}
+
+impl SmartProxyEdit {
+    fn from_settings(config: crate::settings::SmartProxySettings) -> Self {
+        Self {
+            refresh: config.refresh_minutes.to_string(),
+            ban: config.ban_seconds.to_string(),
+            timeout: config.timeout_seconds.to_string(),
+            config,
+        }
+    }
+}
+
+struct ProxyProfilesEdit {
+    profiles: Vec<crate::settings::ProxyProfile>,
+    last_id: u64,
+    rows: winui::RowList,
+    name: String,
+    address: String,
+    user: String,
+    password: String,
+    error: String,
+}
+
+impl ProxyProfilesEdit {
+    fn from_settings(profiles: Vec<crate::settings::ProxyProfile>, last_id: u64) -> Self {
+        Self {
+            profiles,
+            last_id,
+            rows: winui::RowList::default(),
+            name: String::new(),
+            address: String::new(),
+            user: String::new(),
+            password: String::new(),
+            error: String::new(),
+        }
+    }
 }
 
 /// Options → Remote's page number (the tabs' numbers).
@@ -1529,17 +1577,51 @@ impl OptionsDialog {
         // Edit... as wide as its label in this language (#192), its caption before it.
         let (edit_x, edit_w) =
             winui::buttons_to_right(&p, 392.0, 0.0, &[("Edit...", 73.0)], 160.0)[0];
+        let s = &mut self.s;
+        let after_label = crate::i18n::t("After download:");
+        let combo_x = (winui::text_width(&p, after_label) + 30.0).clamp(115.0, 210.0);
+        let combo_w = (401.0 - combo_x).max(120.0);
+        text(&p, o.x + 21.0, o.y + 103.0, after_label, LIGHT_TEXT());
+        let after_idx = match s.after_download {
+            settings::AfterDownload::Nothing => 0,
+            settings::AfterDownload::OpenFile => 1,
+            settings::AfterDownload::OpenFolder => 2,
+            settings::AfterDownload::ExitOrbit => 3,
+            settings::AfterDownload::Shutdown => 4,
+        };
+        if let Some(i) = winui::combo_light(
+            ui,
+            r(o, combo_x, 88.0, combo_w, 21.0),
+            &[
+                crate::i18n::mark("Nothing"),
+                crate::i18n::mark("Open file"),
+                crate::i18n::mark("Open folder"),
+                crate::i18n::mark("Exit Orbit"),
+                crate::i18n::mark("Shut down computer"),
+            ],
+            after_idx,
+            true,
+            "opt-after-download",
+        ) {
+            s.after_download = match i {
+                1 => settings::AfterDownload::OpenFile,
+                2 => settings::AfterDownload::OpenFolder,
+                3 => settings::AfterDownload::ExitOrbit,
+                4 => settings::AfterDownload::Shutdown,
+                _ => settings::AfterDownload::Nothing,
+            };
+        }
         winui::text_right(
             &p,
             o.x + edit_x - 13.0,
-            o.y + 104.0,
+            o.y + 133.0,
             crate::i18n::t("Customize \"Download progress\" dialog"),
             LIGHT_TEXT(),
         );
         // Whether a download's progress window opens when it starts (#1041).
         if winui::button_light(
             ui,
-            r(o, edit_x, 89.0, edit_w, 21.0),
+            r(o, edit_x, 118.0, edit_w, 21.0),
             // i18n: verb: edit the item
             "Edit...",
             ButtonKind::Normal,
@@ -1552,7 +1634,7 @@ impl OptionsDialog {
         let s = &mut self.s;
         winui::checkbox_light(
             ui,
-            o + vec2(24.0, 120.0),
+            o + vec2(24.0, 146.0),
             &mut s.show_start_dialog,
             "Show start download dialog",
             true,
@@ -1560,14 +1642,14 @@ impl OptionsDialog {
         let on = s.show_start_dialog;
         winui::checkbox_light(
             ui,
-            o + vec2(50.0, 141.0),
+            o + vec2(50.0, 167.0),
             &mut s.only_add_to_queue,
             "Do not start downloading, only add files to the queue",
             !on,
         );
         winui::checkbox_light(
             ui,
-            o + vec2(24.0, 160.0),
+            o + vec2(24.0, 187.0),
             &mut s.show_complete,
             "Show download complete dialog",
             true,
@@ -1583,51 +1665,51 @@ impl OptionsDialog {
             text(
                 &p,
                 o.x + 31.0,
-                o.y + 191.0,
+                o.y + 213.0,
                 crate::i18n::t("Note: These settings don't relate to queue processing"),
                 LIGHT_TEXT(),
             );
         }
-        winui::etched_h(&p, o.x + 21.0, o.y + 198.0, 381.0);
+        winui::etched_h(&p, o.x + 21.0, o.y + 223.0, 381.0);
         winui::checkbox_light(
             ui,
-            o + vec2(24.0, 212.0),
+            o + vec2(24.0, 232.0),
             &mut s.start_immediately,
             "Start immediately while Download File Info is open",
             true,
         );
         winui::checkbox_light(
             ui,
-            o + vec2(24.0, 241.0),
+            o + vec2(24.0, 253.0),
             &mut s.queue_panel_later,
             "Show queue selection panel on pressing \"Download Later\" button",
             true,
         );
         winui::checkbox_light(
             ui,
-            o + vec2(24.0, 266.0),
+            o + vec2(24.0, 274.0),
             &mut s.queue_panel_batch,
             "Show queue selection panel on closing batch download dialogs",
             true,
         );
         winui::checkbox_light(
             ui,
-            o + vec2(24.0, 290.0),
+            o + vec2(24.0, 295.0),
             &mut s.ignore_mtime,
             "Ignore file modification time changes when resuming a download",
             true,
         );
-        winui::etched_h(&p, o.x + 21.0, o.y + 314.0, 381.0);
+        winui::etched_h(&p, o.x + 21.0, o.y + 318.0, 381.0);
         text(
             &p,
             o.x + 21.0,
-            o.y + 334.0,
+            o.y + 335.0,
             crate::i18n::t("If a duplicate download link is added:"),
             LIGHT_TEXT(),
         );
         if let Some(i) = winui::combo_light(
             ui,
-            r(o, 21.0, 340.0, 380.0, 21.0),
+            r(o, 21.0, 341.0, 380.0, 21.0),
             &DUPLICATE,
             s.duplicate_action as usize,
             true,
@@ -1635,7 +1717,7 @@ impl OptionsDialog {
         ) {
             s.duplicate_action = i as u8;
         }
-        winui::etched_h(&p, o.x + 21.0, o.y + 367.0, 381.0);
+        winui::etched_h(&p, o.x + 21.0, o.y + 370.0, 381.0);
         self.user_agent(ui, o);
         winui::etched_h(&p, o.x + 21.0, o.y + 426.0, 381.0);
         winui::text_right(
@@ -2151,14 +2233,34 @@ impl OptionsDialog {
         // FTP connects to its servers directly, never through an HTTP proxy: the ftp box
         // stays greyed (D-021).
         winui::checkbox_light(ui, o + vec2(174.0, 334.0), &mut s.proxy_ftp, "ftp", false);
-        // Socks settings: with the proxy work in M10.
-        winui::button_light(
+        // Per-download Smart Proxy pool and named Saved Proxies (used from Start Download).
+        if winui::button_light(
             ui,
-            r(o, 235.0, 339.0, 159.0, 21.0),
-            "Advanced / Socks...",
-            ButtonKind::Disabled,
+            r(o, 224.0, 339.0, 86.0, 21.0),
+            "Smart Proxy...",
+            ButtonKind::Normal,
             false,
-        );
+        )
+        .clicked()
+        {
+            self.sub = Some(Sub::SmartProxy(SmartProxyEdit::from_settings(
+                s.smart_proxy.clone(),
+            )));
+        }
+        if winui::button_light(
+            ui,
+            r(o, 314.0, 339.0, 88.0, 21.0),
+            "Saved Proxies...",
+            ButtonKind::Normal,
+            false,
+        )
+        .clicked()
+        {
+            self.sub = Some(Sub::ProxyProfiles(ProxyProfilesEdit::from_settings(
+                s.proxy_profiles.clone(),
+                s.last_proxy_id,
+            )));
+        }
         winui::etched_h(&p, o.x + 21.0, o.y + 447.0, 381.0);
         winui::checkbox_light(
             ui,
@@ -4098,6 +4200,41 @@ impl OptionsDialog {
                     Outcome::Closed => {}
                 }
             }
+            Sub::SmartProxy(mut edit) => {
+                let out = window(
+                    ctx,
+                    "opt-smart-proxy",
+                    "Smart Proxy",
+                    [540.0, 275.0],
+                    false,
+                    LIGHT_BG(),
+                    |ui, o| smart_proxy_dialog(ui, o, &mut edit),
+                );
+                match out {
+                    Outcome::Open => self.sub = Some(Sub::SmartProxy(edit)),
+                    Outcome::Done(()) => self.s.smart_proxy = edit.config,
+                    Outcome::Closed => {}
+                }
+            }
+            Sub::ProxyProfiles(mut edit) => {
+                let out = window(
+                    ctx,
+                    "opt-proxy-profiles",
+                    "Saved Proxies",
+                    [480.0, 320.0],
+                    false,
+                    LIGHT_BG(),
+                    |ui, o| proxy_profiles_dialog(ui, o, &mut edit),
+                );
+                match out {
+                    Outcome::Open => self.sub = Some(Sub::ProxyProfiles(edit)),
+                    Outcome::Done(()) => {
+                        self.s.proxy_profiles = edit.profiles;
+                        self.s.last_proxy_id = edit.last_id;
+                    }
+                    Outcome::Closed => {}
+                }
+            }
             Sub::Addresses(mut list) => {
                 let out = window(
                     ctx,
@@ -4943,6 +5080,317 @@ fn read_sites_file(path: &std::path::Path) -> std::io::Result<String> {
 
 /// Downloads → Customize "Download progress" dialog → Edit... (#1041): whether a download's
 /// progress window opens when it starts, and where to find it when it doesn't.
+fn smart_proxy_dialog(ui: &mut Ui, o: Pos2, edit: &mut SmartProxyEdit) -> Outcome<()> {
+    let p = ui.painter().clone();
+    let cfg = &mut edit.config;
+    text(
+        &p,
+        o.x + 14.0,
+        o.y + 28.0,
+        crate::i18n::t("Order:"),
+        LIGHT_TEXT(),
+    );
+    if let Some(i) = winui::combo_light(
+        ui,
+        r(o, 80.0, 12.0, 150.0, 23.0),
+        &[crate::i18n::mark("Random"), crate::i18n::mark("Sequential")],
+        usize::from(!cfg.random),
+        true,
+        "opt-smart-order",
+    ) {
+        cfg.random = i == 0;
+    }
+    let one_per_line = crate::i18n::t("One per line");
+    text(&p, o.x + 14.0, o.y + 54.0, one_per_line, LIGHT_TEXT());
+    let hint_x = o.x + 14.0 + winui::text_width(&p, one_per_line) + 8.0;
+    winui::text_fit(
+        &p,
+        hint_x,
+        o.y + 54.0,
+        "[*]host:port[@user_b64:password_b64]   /   #https://…",
+        winui::LIGHT_DISABLED(),
+        o.x + 526.0,
+    );
+    let list_resp = winui::multiline_light(
+        ui,
+        r(o, 14.0, 62.0, 512.0, 92.0),
+        &mut cfg.list,
+        "opt-smart-list",
+        true,
+    );
+    let editing_list = list_resp.has_focus();
+    list_resp.on_hover_text(crate::i18n::t(
+        "Prefix SOCKS5 with *. Use Base64 for credentials. Only use trusted proxies and list URLs.",
+    ));
+    for (x, label, value, target, min, max) in [
+        (
+            14.0,
+            crate::i18n::mark("Refresh (min)"),
+            &mut edit.refresh,
+            &mut cfg.refresh_minutes,
+            0,
+            10080,
+        ),
+        (
+            188.0,
+            crate::i18n::mark("Ban (sec)"),
+            &mut edit.ban,
+            &mut cfg.ban_seconds,
+            0,
+            604800,
+        ),
+        (
+            362.0,
+            crate::i18n::mark("Timeout (sec)"),
+            &mut edit.timeout,
+            &mut cfg.timeout_seconds,
+            1,
+            300,
+        ),
+    ] {
+        winui::text_fit(
+            &p,
+            o.x + x,
+            o.y + 178.0,
+            crate::i18n::t(label),
+            LIGHT_TEXT(),
+            o.x + x + 84.0,
+        );
+        winui::number_field(
+            ui,
+            r(o, x + 88.0, 162.0, 76.0, 23.0),
+            value,
+            min,
+            max,
+            true,
+            LIGHT_PAGE(),
+        )
+        .on_hover_text(crate::i18n::t(
+            "Zero disables refresh or keeps a failed proxy blocked for the session",
+        ));
+        *target = value.parse().unwrap_or(u64::MAX);
+    }
+    winui::checkbox_light_until(
+        ui,
+        o + vec2(14.0, 198.0),
+        &mut cfg.reset,
+        "Rotate after each chunk",
+        true,
+        Some(o.x + 250.0),
+    );
+    winui::checkbox_light_until(
+        ui,
+        o + vec2(260.0, 198.0),
+        &mut cfg.force,
+        "Force Smart Proxy",
+        true,
+        Some(o.x + 526.0),
+    )
+    .on_hover_text(crate::i18n::t(
+        "When off, try the normal route first and switch on connection or quota errors",
+    ));
+    let validation = if cfg.list.trim().is_empty() {
+        None
+    } else {
+        odm_engine::smart_proxy::Pool::new(cfg.to_engine())
+            .err()
+            .map(|e| crate::dialogs::smart_proxy_error(&e))
+    };
+    if let Some(err) = &validation {
+        winui::text_fit(
+            &p,
+            o.x + 14.0,
+            o.y + 234.0,
+            err,
+            winui::ERROR(),
+            o.x + 360.0,
+        );
+    }
+    let valid = validation.is_none();
+    let ok = winui::button_light(
+        ui,
+        r(o, 372.0, 240.0, 73.0, 21.0),
+        "OK",
+        if valid {
+            ButtonKind::Default
+        } else {
+            ButtonKind::Disabled
+        },
+        false,
+    )
+    .clicked();
+    let cancel = winui::button_light(
+        ui,
+        r(o, 453.0, 240.0, 73.0, 21.0),
+        "Cancel",
+        ButtonKind::Normal,
+        false,
+    )
+    .clicked();
+    if cancel || winui::escape_pressed(ui) {
+        Outcome::Closed
+    } else if valid && (ok || (!editing_list && winui::enter_pressed(ui))) {
+        Outcome::Done(())
+    } else {
+        Outcome::Open
+    }
+}
+
+fn proxy_profiles_dialog(ui: &mut Ui, o: Pos2, edit: &mut ProxyProfilesEdit) -> Outcome<()> {
+    let p = ui.painter().clone();
+    let rows: Vec<Vec<String>> = edit
+        .profiles
+        .iter()
+        .map(|pr| vec![pr.name.clone(), pr.endpoint.clone(), pr.user.clone()])
+        .collect();
+    let (_, del_key) = report(
+        ui,
+        o,
+        r(o, 14.0, 14.0, 368.0, 130.0),
+        &[
+            (crate::i18n::mark("Name"), 120.0),
+            (crate::i18n::mark("Address"), 300.0),
+            (crate::i18n::mark("User"), 380.0),
+        ],
+        &rows,
+        &mut edit.rows,
+        false,
+        "opt-proxy-profiles",
+    );
+    let remove_enabled = edit.rows.selected.is_some_and(|i| i < edit.profiles.len());
+    let remove = winui::button_light(
+        ui,
+        r(o, 390.0, 14.0, 76.0, 22.0),
+        "Remove",
+        if remove_enabled {
+            ButtonKind::Normal
+        } else {
+            ButtonKind::Disabled
+        },
+        false,
+    )
+    .clicked();
+    if (remove || del_key)
+        && let Some(i) = edit.rows.selected
+        && i < edit.profiles.len()
+    {
+        edit.profiles.remove(i);
+        edit.rows.selected = None;
+    }
+    text(
+        &p,
+        o.x + 14.0,
+        o.y + 168.0,
+        crate::i18n::t("Name:"),
+        LIGHT_TEXT(),
+    );
+    winui::edit_light_on(
+        ui,
+        r(o, 88.0, 152.0, 150.0, 23.0),
+        &mut edit.name,
+        true,
+        false,
+        LIGHT_PAGE(),
+    );
+    text(
+        &p,
+        o.x + 248.0,
+        o.y + 168.0,
+        crate::i18n::t("Address:"),
+        LIGHT_TEXT(),
+    );
+    winui::edit_light_on(
+        ui,
+        r(o, 306.0, 152.0, 160.0, 23.0),
+        &mut edit.address,
+        true,
+        false,
+        LIGHT_PAGE(),
+    );
+    text(
+        &p,
+        o.x + 14.0,
+        o.y + 198.0,
+        crate::i18n::t("UserName"),
+        LIGHT_TEXT(),
+    );
+    winui::edit_light_on(
+        ui,
+        r(o, 88.0, 182.0, 150.0, 23.0),
+        &mut edit.user,
+        true,
+        false,
+        LIGHT_PAGE(),
+    );
+    text(
+        &p,
+        o.x + 248.0,
+        o.y + 198.0,
+        crate::i18n::t("Password"),
+        LIGHT_TEXT(),
+    );
+    password(
+        ui,
+        r(o, 306.0, 182.0, 160.0, 23.0),
+        &mut edit.password,
+        true,
+    );
+    winui::text_fit(
+        &p,
+        o.x + 14.0,
+        o.y + 225.0,
+        "host:port  /  *host:port (SOCKS5)  /  socks5h://host:port",
+        winui::LIGHT_DISABLED(),
+        o.x + 382.0,
+    );
+    if winui::button_light(
+        ui,
+        r(o, 390.0, 212.0, 76.0, 22.0),
+        "Add",
+        ButtonKind::Normal,
+        false,
+    )
+    .clicked()
+    {
+        match settings::endpoint(&edit.address) {
+            Some(ep) => {
+                edit.last_id = edit.last_id.saturating_add(1);
+                let name = if edit.name.trim().is_empty() {
+                    ep.clone()
+                } else {
+                    edit.name.trim().to_owned()
+                };
+                edit.profiles.push(settings::ProxyProfile {
+                    id: edit.last_id,
+                    name,
+                    endpoint: ep,
+                    user: edit.user.trim().to_owned(),
+                    password: edit.password.clone(),
+                });
+                edit.name.clear();
+                edit.address.clear();
+                edit.user.clear();
+                edit.password.clear();
+                edit.error.clear();
+            }
+            None => {
+                edit.error = crate::i18n::t("Enter a proxy address and port").to_owned();
+            }
+        }
+    }
+    if !edit.error.is_empty() {
+        winui::text_fit(
+            &p,
+            o.x + 14.0,
+            o.y + 258.0,
+            &edit.error,
+            winui::ERROR(),
+            o.x + 466.0,
+        );
+    }
+    ok_cancel(ui, o, 312.0, 286.0, true)
+}
+
 fn progress_dialog(ui: &mut Ui, o: Pos2, shown: &mut bool) -> Outcome<()> {
     let p = ui.painter().clone();
     winui::checkbox_light(
