@@ -172,11 +172,15 @@ This needs nothing more from you: the extension already sees what the browser do
 to hand downloads over. What it notes stays in the browser's memory and is forgotten when the
 browser closes.
 
-## Right-click: collect links
+## Right-click: download a link, a URL or an image
 
-Select part of a page and right-click it for **Download selected links with Orbit Download Manager**. The links open in **[Link grabber](link-grabber.md)**, sorted into packages, where you tick the ones you want. The extension sends long lists in parts, and Link grabber shows the list once all the parts arrive.
+Right-click a link for **Download via Orbit Download Manager**. The same command appears when the selected text is a URL, or when the selection includes a hyperlink or a URL written in the text. One address opens **Download File Info**; several addresses open **[Link grabber](link-grabber.md)**.
 
-If ODM can't be reached when you choose that command, the help page opens at the section that explains why.
+Right-click an image for **Download this image**. The image file goes to Orbit with the page as the referrer and the site's cookies.
+
+Select part of a page and right-click it for **Download selected links with Orbit Download Manager**. The links open in Link grabber, sorted into packages, where you tick the ones you want. The extension sends long lists in parts, and Link grabber shows the list once all the parts arrive.
+
+If ODM can't be reached when you choose one of these commands, the help page opens at the section that explains why.
 
 ## The download button over videos
 

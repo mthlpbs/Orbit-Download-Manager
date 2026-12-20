@@ -11,6 +11,14 @@
     "message": "Download with Orbit Download Manager",
     "description": "command in the browser's right-click menu on a link, picture, video or sound; keep the name Orbit Download Manager as it is"
   },
+  "menu_download": {
+    "message": "Download via Orbit Download Manager",
+    "description": "command in the browser's right-click menu on a link, or on selected text that is or contains a URL; keep the name Orbit Download Manager as it is"
+  },
+  "menu_image": {
+    "message": "Download this image",
+    "description": "command in the browser's right-click menu on an image: download that image with Orbit Download Manager"
+  },
   "video_download": {
     "message": "Download video",
     "description": "the button over a video on a web page that downloads it; verb; short (it sits on the video)"

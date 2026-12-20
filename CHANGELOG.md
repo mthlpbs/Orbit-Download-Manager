@@ -5,6 +5,12 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+## [26.12.20] — 2026-12-20
+
+### Browser extension
+
+- Right-click a link, a selected URL, or selected hypertext that contains a URL for **Download via Orbit Download Manager**. Right-click an image for **Download this image**.
+
 ## [26.11.19] — 2026-11-19
 
 ### Desktop updates

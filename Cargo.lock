@@ -5380,7 +5380,7 @@ dependencies = [
 
 [[package]]
 name = "odm-app"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -5435,7 +5435,7 @@ dependencies = [
 
 [[package]]
 name = "odm-cli"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "anyhow",
  "clap",
@@ -5454,7 +5454,7 @@ dependencies = [
 
 [[package]]
 name = "odm-cnl"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "aes",
  "axum",
@@ -5467,7 +5467,7 @@ dependencies = [
 
 [[package]]
 name = "odm-crash"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "breakpad-symbols",
  "chrono",
@@ -5492,7 +5492,7 @@ dependencies = [
 
 [[package]]
 name = "odm-debrid"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "bytes",
  "chrono",
@@ -5512,7 +5512,7 @@ dependencies = [
 
 [[package]]
 name = "odm-engine"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -5563,7 +5563,7 @@ dependencies = [
 
 [[package]]
 name = "odm-extract"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "flate2",
  "lzma-rust2",
@@ -5576,7 +5576,7 @@ dependencies = [
 
 [[package]]
 name = "odm-geo"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "lzma-rust2",
  "png 0.18.1",
@@ -5585,7 +5585,7 @@ dependencies = [
 
 [[package]]
 name = "odm-ipc"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "craft-atomic",
  "dirs 7.0.0",
@@ -5598,7 +5598,7 @@ dependencies = [
 
 [[package]]
 name = "odm-labserver"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -5627,7 +5627,7 @@ dependencies = [
 
 [[package]]
 name = "odm-mcp"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "odm-ipc",
  "rmcp",
@@ -5641,7 +5641,7 @@ dependencies = [
 
 [[package]]
 name = "odm-nmhost"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "chrono",
  "odm-ipc",
@@ -5652,7 +5652,7 @@ dependencies = [
 
 [[package]]
 name = "odm-remote"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -5673,7 +5673,7 @@ dependencies = [
 
 [[package]]
 name = "odm-tools"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -5703,7 +5703,7 @@ dependencies = [
 
 [[package]]
 name = "odm-torrent"
-version = "26.12.1"
+version = "26.12.20"
 dependencies = [
  "anyhow",
  "flate2",

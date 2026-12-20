@@ -8,7 +8,7 @@
 
 ## Where links come from
 
-- **The browser.** Select part of a page, then right-click the selection for **Download selected links with Orbit Download Manager**. The page's referrer and cookies go with each link.
+- **The browser.** Select part of a page, then right-click the selection for **Download selected links with Orbit Download Manager**. The page's referrer and cookies go with each link. A selected URL, or a selection that includes a hyperlink, also has **Download via Orbit Download Manager**.
 - **Tasks → Import → Link list** and **IDM export (.ef2)**. An `.ef2` file brings each download's referrer and cookies.
 - Several links, or a `.txt` or `.ef2` list, dropped on the download list.
 - **The clipboard.** **Tasks → Add download → Batch from clipboard** (**Ctrl+B**, also under **Add download** in the tray menu) reads the copied text when you choose it and lists every download link in it: `http`, `https`, `ftp` and magnet links, in a list, a forum post, Markdown or HTML, each once.

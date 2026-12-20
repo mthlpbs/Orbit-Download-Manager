@@ -2728,6 +2728,9 @@ function createMenus() {
   ext.contextMenus.removeAll(() => {
     const add = (id, contexts, key) =>
       ext.contextMenus.create({ id, title: t(key), contexts }, () => void ext.runtime.lastError);
+    add("odm-link", ["link"], "menu_download");
+    add("odm-image", ["image"], "menu_image");
+    add("odm-url", ["selection"], "menu_download");
     add("odm-selected", ["selection"], "menu_selected");
     if (mega) {
       ext.contextMenus.create({
@@ -2737,7 +2740,32 @@ function createMenus() {
   });
 }
 
-// Collect the selected links and any MEGA share URLs in the selected text.
+const DOWNLOADABLE = /^(https?|ftps?|ftpes):\/\//i;
+const TEXT_URL = /(?:https?|ftps?|ftpes):\/\/[^\s<>"'[\](){};,]+/gi;
+
+function downloadableUrl(url) {
+  return typeof url === "string" && DOWNLOADABLE.test(url) && url.length <= URL_MAX;
+}
+
+function trimUrl(url) {
+  return String(url || "").replace(/[.,;:!?)]+$/g, "");
+}
+
+// URLs written in selected text, each once, in the order they appear.
+function urlsInText(text) {
+  const seen = new Set();
+  const urls = [];
+  for (const match of String(text || "").matchAll(TEXT_URL)) {
+    const url = trimUrl(match[0]);
+    if (downloadableUrl(url) && !seen.has(url)) {
+      seen.add(url);
+      urls.push(url);
+    }
+  }
+  return urls;
+}
+
+// Collect the selected links, URLs written in the selected text, and any MEGA share URLs.
 function pageLinks(megaPattern) {
   const ok = (h) => /^(https?|ftps?|ftpes):/i.test(h);
   const sel = getSelection();
@@ -2745,17 +2773,98 @@ function pageLinks(megaPattern) {
   const anchors = [...document.querySelectorAll("a[href]")].filter((a) => sel.containsNode(a, true));
   const seen = new Set();
   const links = [];
-  for (const a of anchors) {
-    if (ok(a.href) && !seen.has(a.href)) {
-      seen.add(a.href);
-      links.push(a.href);
+  const add = (h) => {
+    const url = String(h || "").replace(/[.,;:!?)]+$/g, "");
+    if (ok(url) && !seen.has(url)) {
+      seen.add(url);
+      links.push(url);
     }
-  }
+  };
+  for (const a of anchors) add(a.href);
   const text = sel.toString();
+  for (const match of text.matchAll(/(?:https?|ftps?|ftpes):\/\/[^\s<>"'[\](){};,]+/gi)) add(match[0]);
   const shares = megaPattern && text
     ? [...text.matchAll(new RegExp(megaPattern, "gi"))].map((match) => match[0].replace(/[.!?]+$/, ""))
     : [];
   return { links, shares };
+}
+
+async function selectionUrls(info, tab) {
+  const found = [];
+  const seen = new Set();
+  const add = (url) => {
+    const clean = trimUrl(url);
+    if (downloadableUrl(clean) && !seen.has(clean)) {
+      seen.add(clean);
+      found.push(clean);
+    }
+  };
+  for (const url of urlsInText(info.selectionText)) add(url);
+  if (!tab) return found;
+  try {
+    const [res] = await ext.scripting.executeScript({
+      target: { tabId: tab.id, frameIds: [info.frameId || 0] },
+      func: pageLinks,
+      args: [mega?.textPattern || ""],
+    });
+    const result = res?.result;
+    if (result) {
+      for (const url of result.links || []) add(url);
+      for (const url of result.shares || []) if (mega?.matches(url)) add(url);
+    }
+  } catch {
+    // A page extensions may not read (the browser's own, a store).
+  }
+  return found;
+}
+
+async function askedDownload(url, page, tab) {
+  if (!downloadableUrl(url)) return false;
+  const incognito = Boolean(tab && tab.incognito);
+  if (mega?.matches(url)) {
+    const reply = await megaLink(url, page || "", incognito, true);
+    if (!reply.taken) explain(reply.why);
+    return reply.taken;
+  }
+  const reply = await handOff({
+    url,
+    referrer: page || "",
+    page: page || "",
+    filename: addressName(url),
+    nameGuessed: true,
+    explicit: true,
+    incognito,
+    storeId: tab && tab.cookieStoreId,
+  });
+  if (!reply.ok) explain(reply.why);
+  return Boolean(reply.ok);
+}
+
+async function askedUrls(urls, page, tab) {
+  if (!urls.length) return;
+  if (urls.length === 1) {
+    await askedDownload(urls[0], page, tab);
+    return;
+  }
+  const incognito = Boolean(tab && tab.incognito);
+  const storeId = tab && tab.cookieStoreId;
+  const cookies = (await siteCookiesEnabled()) ? await cookieHeader(page, { incognito, storeId }) : "";
+  const reply = await sendLinks({ links: urls, referrer: page, cookies, private: incognito });
+  if (!reply.ok || reply.left) explain(reply.ok ? "too-large" : reply.why);
+}
+
+async function refreshUrlMenu(info, tab) {
+  if (!ext.contextMenus.update) return;
+  let visible = urlsInText(info.selectionText).length > 0;
+  if (!visible && tab) visible = (await selectionUrls(info, tab)).length > 0;
+  // A right-click on a link already has Download via Orbit Download Manager.
+  if (info.linkUrl) visible = false;
+  try {
+    await ext.contextMenus.update("odm-url", { visible });
+  } catch {
+    ext.contextMenus.update("odm-url", { visible }, () => void ext.runtime.lastError);
+  }
+  ext.contextMenus.refresh?.();
 }
 
 // ---- a page's links, in parts ------------------------------------------------------------
@@ -2851,10 +2960,23 @@ function explain(why) {
 async function menuClicked(info, tab) {
   const incognito = Boolean(tab && tab.incognito);
   const storeId = tab && tab.cookieStoreId;
+  const page = info.pageUrl || (tab && tab.url) || "";
   if (info.menuItemId === "odm-mega") {
     if (!mega?.matches(info.linkUrl)) return;
-    const reply = await megaLink(info.linkUrl, info.pageUrl || "", incognito, true);
+    const reply = await megaLink(info.linkUrl, page, incognito, true);
     if (!reply.taken) explain(reply.why);
+    return;
+  }
+  if (info.menuItemId === "odm-link") {
+    await askedDownload(info.linkUrl, page, tab);
+    return;
+  }
+  if (info.menuItemId === "odm-image") {
+    await askedDownload(info.srcUrl, page, tab);
+    return;
+  }
+  if (info.menuItemId === "odm-url") {
+    await askedUrls(await selectionUrls(info, tab), page, tab);
     return;
   }
   if (info.menuItemId === "odm-selected" && tab) {
@@ -2870,6 +2992,7 @@ async function menuClicked(info, tab) {
     } catch {
       // A page extensions may not read (the browser's own, a store).
     }
+    if (!links.length) links = urlsInText(info.selectionText);
     if (!links.length) return;
     const cookies = (await siteCookiesEnabled()) ? await cookieHeader(info.pageUrl, { incognito, storeId }) : "";
     const reply = await sendLinks({ links, referrer: info.pageUrl, cookies, private: incognito });
@@ -2878,8 +3001,11 @@ async function menuClicked(info, tab) {
   }
 }
 ext.contextMenus.onClicked.addListener(menuClicked);
+ext.contextMenus.onShown?.addListener((info, tab) => {
+  refreshUrlMenu(info, tab).catch(() => {});
+});
 // Remove retired items even when an unpacked extension is reloaded at the same version.
-for (const id of ["odm-link", "odm-all"]) {
+for (const id of ["odm-all"]) {
   ext.contextMenus.remove?.(id, () => void ext.runtime.lastError);
 }
 
@@ -2897,6 +3023,7 @@ ext.runtime.onInstalled.addListener(async (details) => {
 });
 
 ext.runtime.onStartup.addListener(() => {
+  createMenus();
   refreshRules();
   showStatus();
 });

@@ -10,6 +10,8 @@ On Windows, ODM must be installed with the setup, with **Set up browser integrat
 
 ODM's **Add Orbit Download Manager to your browser** window, which opens at each start until a browser's extension has reached ODM, does the steps below for you: **Add the extension** opens the store's page in that browser.
 
+You can also right-click a link and choose **Download via Orbit Download Manager**, select a URL and use the same command, or right-click an image and choose **Download this image**.
+
 Once it is set up, a download link goes like this:
 
 <!-- steps -->

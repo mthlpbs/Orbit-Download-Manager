@@ -222,11 +222,17 @@ function fakeApi({
         calls.push(["menu-item", item]);
         if (done) done();
       },
+      update: (id, props, done) => {
+        calls.push(["menu-update", id, props]);
+        if (done) done();
+      },
+      refresh: () => {},
       removeAll: (done) => done(),
       onClicked: event("menu"),
+      onShown: event("menuShown"),
     },
     // The browser's language: German here.
-    i18n: { getMessage: (key) => ({ menu_selected: "Ausgewählte Links herunterladen" })[key] ?? "" },
+    i18n: { getMessage: (key) => ({ menu_selected: "Ausgewählte Links herunterladen", menu_download: "Über Orbit herunterladen", menu_image: "Dieses Bild herunterladen" })[key] ?? "" },
   };
   if (safari) delete api.downloads;
   if (!firefox && !safari) api.declarativeNetRequest = { getSessionRules: async () => [], updateSessionRules: async (r) => calls.push(["dnr", r]) };
@@ -510,7 +516,11 @@ const ok = (what) => {
   await settle();
   assert.ok(calls.some((c) => c[0] === "openTab" && c[1].endsWith("#not-installed")));
   const items = calls.filter((c) => c[0] === "menu-item").map((c) => c[1].id);
-  assert.deepEqual(items, ["odm-selected", "odm-mega"]);
+  assert.deepEqual(items, ["odm-link", "odm-image", "odm-url", "odm-selected", "odm-mega"]);
+  const titles = Object.fromEntries(calls.filter((c) => c[0] === "menu-item").map((c) => [c[1].id, c[1].title]));
+  assert.equal(titles["odm-link"], "Über Orbit herunterladen");
+  assert.equal(titles["odm-image"], "Dieses Bild herunterladen");
+  assert.equal(titles["odm-url"], "Über Orbit herunterladen");
   ok("installed without the app: the help page, the menus");
 }
 
@@ -812,20 +822,74 @@ const ok = (what) => {
   ok("#948 Chromium: a name only the address gave is sent as a guess; the rule keeps attachments");
 }
 
-// Retired commands cannot send a download, even in a stale menu.
+// Right-click: a link, a selected URL, a selected hyperlink, and an image go to Orbit.
 {
-  const { api, calls, listeners } = fakeApi({ firefox: false });
+  const { api, calls, listeners } = fakeApi({ firefox: false, pageLinks: { links: [], shares: [] } });
   load(api, false);
-  await listeners.menu({ menuItemId: "odm-link", linkUrl: "https://x/page.html", pageUrl: "https://x/" }, {});
+  await settle();
+  await listeners.menu({ menuItemId: "odm-link", linkUrl: "https://x/page.html", pageUrl: "https://x/" }, { id: 1, incognito: false });
+  await settle();
+  const link = natives(calls).find((m) => m.url === "https://x/page.html");
+  assert.ok(link, "a link is handed over");
+  assert.equal(link.explicit, true);
+  assert.equal(link.referrer, "https://x/");
+  await listeners.menu({ menuItemId: "odm-image", srcUrl: "https://cdn.test/pic.png", pageUrl: "https://x/" }, { id: 1, incognito: false });
+  await settle();
+  const image = natives(calls).find((m) => m.url === "https://cdn.test/pic.png");
+  assert.ok(image, "an image is handed over");
+  assert.equal(image.explicit, true);
+  await listeners.menu({
+    menuItemId: "odm-url",
+    selectionText: "See https://files.test/a.zip, please.",
+    pageUrl: "https://x/",
+  }, { id: 1, incognito: false });
+  await settle();
+  const selected = natives(calls).find((m) => m.url === "https://files.test/a.zip");
+  assert.ok(selected, "a selected URL is handed over");
+  assert.equal(selected.explicit, true);
+  const beforeStale = natives(calls).length;
   await listeners.menu({ menuItemId: "odm-all", pageUrl: "https://x/" }, { id: 1, incognito: false });
-  assert.deepEqual(natives(calls), []);
+  await settle();
+  assert.equal(natives(calls).length, beforeStale, "a retired command sends nothing");
   await listeners.menu({ menuItemId: "odm-selected", pageUrl: "https://x/" }, { id: 1, incognito: false });
-  assert.deepEqual(natives(calls)[0].links, ["https://x/1.zip", "https://x/2.zip"]);
+  await settle();
+  assert.equal(natives(calls).find((m) => m.links), undefined, "no selected links: nothing collected");
+  const hyper = fakeApi({ firefox: false, pageLinks: { links: ["https://x/file.zip"], shares: [] } });
+  load(hyper.api, false);
+  await settle();
+  await hyper.listeners.menu({ menuItemId: "odm-url", selectionText: "file.zip", pageUrl: "https://x/" }, { id: 1, incognito: false });
+  await settle();
+  assert.equal(natives(hyper.calls).find((m) => m.url === "https://x/file.zip")?.explicit, true);
+  const many = fakeApi({ firefox: false, pageLinks: ["https://x/1.zip", "https://x/2.zip"] });
+  load(many.api, false);
+  await settle();
+  await many.listeners.menu({ menuItemId: "odm-selected", pageUrl: "https://x/" }, { id: 1, incognito: false });
+  await settle();
+  assert.deepEqual(natives(many.calls)[0].links, ["https://x/1.zip", "https://x/2.zip"]);
   const failing = fakeApi({ firefox: false, reply: { ok: false, why: "not-running" } });
   load(failing.api, false);
   await failing.listeners.menu({ menuItemId: "odm-selected", pageUrl: "https://x/" }, { id: 1 });
   assert.ok(failing.calls.some((c) => c[0] === "openTab" && c[1].endsWith("#not-running")));
-  ok("context menu: selected links work and stale commands are ignored");
+  const shown = fakeApi({ firefox: false, pageLinks: { links: [], shares: [] } });
+  load(shown.api, false);
+  await shown.listeners.menuShown({ selectionText: "https://files.test/a.zip", pageUrl: "https://x/" }, { id: 1 });
+  await settle();
+  assert.ok(shown.calls.some((c) => c[0] === "menu-update" && c[1] === "odm-url" && c[2].visible === true));
+  await shown.listeners.menuShown({ selectionText: "no address here", pageUrl: "https://x/" }, { id: 1 });
+  await settle();
+  assert.ok(shown.calls.some((c) => c[0] === "menu-update" && c[1] === "odm-url" && c[2].visible === false));
+  ok("context menu: links, selected URLs, images, and selected-link collection");
+}
+
+// Selected text that is a URL is collected with the page's hyperlinks.
+{
+  const g = load(fakeApi({ firefox: false }).api, false, {
+    document: { querySelectorAll: () => [] },
+    getSelection: () => ({ rangeCount: 1, toString: () => "Get https://files.test/setup.exe." }),
+  });
+  assert.deepEqual(Array.from(g.pageLinks("").links), ["https://files.test/setup.exe"]);
+  assert.deepEqual(Array.from(g.urlsInText("https://a.test/x and ftp://b.test/y.zip")), ["https://a.test/x", "ftp://b.test/y.zip"]);
+  ok("selected text: URLs in the selection are found");
 }
 
 // MEGA shares keep their complete fragments in capture, context menus and link batches.
@@ -3168,8 +3232,10 @@ function videoButton({ stored = {} } = {}) {
   const { api, calls, listeners } = fakeApi({ firefox: false });
   load(api, false);
   await listeners.installed({ reason: "update" });
-  const item = calls.find((c) => c[0] === "menu-item")[1];
+  const item = calls.find((c) => c[0] === "menu-item" && c[1].id === "odm-selected")[1];
   assert.equal(item.title, "Ausgewählte Links herunterladen");
+  assert.equal(calls.find((c) => c[0] === "menu-item" && c[1].id === "odm-link")[1].title, "Über Orbit herunterladen");
+  assert.equal(calls.find((c) => c[0] === "menu-item" && c[1].id === "odm-image")[1].title, "Dieses Bild herunterladen");
   const dir = new URL("../../extension/_locales/", import.meta.url);
   const english = JSON.parse(readText(new URL("en/messages.json", dir)));
   for (const locale of readdirSync(dir)) {
