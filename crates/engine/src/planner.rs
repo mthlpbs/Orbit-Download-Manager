@@ -81,9 +81,18 @@ pub struct Planner {
     min_split: u64,
     /// How long a connection may wait for its first byte before a free one takes its segment.
     preempt_after: std::time::Duration,
+    /// Opt-in sequential + tail-first scheduling for playing videos while downloading.
+    preview_mode: bool,
+    /// Number of bytes reserved at EOF (for MP4/MOV moov atom or MKV Cues).
+    preview_tail_bytes: u64,
+    /// Target sequential piece size in preview mode.
+    preview_piece_size: u64,
     /// Sorted by `start`, contiguous, covering `[0, size)`.
     segs: Vec<Segment>,
 }
+
+/// Default sequential piece size for video preview mode (2 MiB).
+pub const PREVIEW_PIECE_SIZE: u64 = 2 * 1024 * 1024;
 
 impl Planner {
     /// A fresh download of `size` bytes. `min_split` (≥ 1) is the smallest half a split may leave.
@@ -97,6 +106,9 @@ impl Planner {
             size,
             min_split: min_split.max(1),
             preempt_after: std::time::Duration::ZERO,
+            preview_mode: false,
+            preview_tail_bytes: 0,
+            preview_piece_size: PREVIEW_PIECE_SIZE,
             segs,
         }
     }
@@ -135,6 +147,9 @@ impl Planner {
             size,
             min_split: min_split.max(1),
             preempt_after: std::time::Duration::ZERO,
+            preview_mode: false,
+            preview_tail_bytes: 0,
+            preview_piece_size: PREVIEW_PIECE_SIZE,
             segs,
         })
     }
@@ -179,9 +194,79 @@ impl Planner {
             .count()
     }
 
+    /// Enable opt-in video preview mode: fetches the trailing `tail_bytes` (capped at `size / 4`)
+    /// first for container index/metadata (`moov` / `Cues`), then schedules workers sequentially
+    /// from byte 0 forward. Does not disturb already-claimed ranges.
+    pub fn enable_preview(&mut self, tail_bytes: u64) {
+        self.preview_mode = true;
+        if self.size == 0 {
+            self.preview_tail_bytes = 0;
+            return;
+        }
+        let tail = tail_bytes.min(self.size / 4);
+        self.preview_tail_bytes = tail;
+        if tail >= ALIGN
+            && let Some(last_idx) = self.segs.len().checked_sub(1)
+        {
+            let tail_start = (self.size - tail) & !(ALIGN - 1);
+            let last = self.segs[last_idx];
+            if tail_start > last.reserved && tail_start < last.end {
+                self.segs[last_idx].end = tail_start;
+                self.segs
+                    .insert(last_idx + 1, fresh(tail_start, last.end, None));
+            }
+        }
+    }
+
+    pub fn is_preview_mode(&self) -> bool {
+        self.preview_mode
+    }
+
+    /// Bytes contiguously committed from byte 0 without any gap.
+    pub fn contiguous_from_zero(&self) -> u64 {
+        let mut acc = 0u64;
+        for s in &self.segs {
+            if s.start != acc {
+                break;
+            }
+            acc = s.cursor;
+            if s.cursor < s.end {
+                break;
+            }
+        }
+        acc
+    }
+
+    /// Returns `true` when enough contiguous data from byte 0 (and the reserved tail, if any) is
+    /// written to disk for a video player to start playback smoothly.
+    pub fn preview_ready(&self, min_head_bytes: u64) -> bool {
+        if self.size == 0 {
+            return false;
+        }
+        if self.is_complete() {
+            return true;
+        }
+        let head_ok = self.contiguous_from_zero() >= min_head_bytes.min(self.size);
+        let tail_ok = if self.preview_tail_bytes == 0 {
+            true
+        } else {
+            let tail_start = self.size.saturating_sub(self.preview_tail_bytes);
+            self.segs
+                .iter()
+                .filter(|s| s.end > tail_start)
+                .all(|s| s.cursor == s.end)
+        };
+        head_ok && tail_ok
+    }
+
     /// Plan the first wave before sending any ranges. Splitting on each worker's arrival
     /// can shorten an already-issued request and leave two workers downloading the same bytes.
     pub(crate) fn prepare_fresh(&mut self, workers: u32) {
+        if self.preview_mode {
+            // In preview mode, do not spread workers evenly across the whole file; let `assign`
+            // hand out the tail metadata piece plus sequential frontier pieces from byte 0.
+            return;
+        }
         let count = u64::from(workers).min(self.size / self.min_split);
         if count < 2 || self.segs.as_slice() != [fresh(0, self.size, None)] {
             return;
@@ -203,6 +288,10 @@ impl Planner {
     /// `None` means there is nothing worth splitting: the worker should stop.
     pub fn assign(&mut self, w: WorkerId, after: Option<u64>) -> Option<Assignment> {
         self.release(w);
+
+        if self.preview_mode {
+            return self.assign_preview(w);
+        }
 
         // 1. An unassigned, unfinished segment — prefer the one continuing where `w` stopped.
         let open = |s: &Segment| s.worker.is_none() && s.unclaimed() > 0;
@@ -243,6 +332,71 @@ impl Planner {
         let aligned = mid - mid % ALIGN;
         if aligned >= seg.reserved + self.min_split {
             mid = aligned;
+        }
+        let end = seg.end;
+        self.segs[i].end = mid;
+        self.segs.insert(i + 1, fresh(mid, end, Some(w)));
+        Some(Assignment {
+            from: mid,
+            to: end,
+            written: 0,
+            preempted: None,
+        })
+    }
+
+    /// Opt-in sequential + tail-first assignment used while previewing a video download.
+    fn assign_preview(&mut self, w: WorkerId) -> Option<Assignment> {
+        // 1. Assign the EOF metadata tail segment first if unassigned and unfinished.
+        if self.preview_tail_bytes > 0 {
+            let tail_start = self.size.saturating_sub(self.preview_tail_bytes);
+            if let Some(i) = self.segs.iter().position(|s| {
+                s.start >= tail_start.saturating_sub(ALIGN)
+                    && s.worker.is_none()
+                    && s.unclaimed() > 0
+            }) {
+                return Some(self.give(i, w, None));
+            }
+        }
+
+        // 2. Earliest unassigned segment: carve a front piece so workers stay packed near byte 0.
+        let piece = self.preview_piece_size.max(self.min_split);
+        if let Some(i) = self
+            .segs
+            .iter()
+            .position(|s| s.worker.is_none() && s.unclaimed() > 0)
+        {
+            let seg = self.segs[i];
+            if seg.unclaimed() > piece.saturating_mul(2) {
+                let mut mid = seg.cursor + piece;
+                let aligned = mid - mid % ALIGN;
+                if aligned >= seg.cursor + self.min_split {
+                    mid = aligned;
+                }
+                if mid < seg.end {
+                    let end = seg.end;
+                    self.segs[i].end = mid;
+                    self.segs.insert(i + 1, fresh(mid, end, None));
+                }
+            }
+            return Some(self.give(i, w, None));
+        }
+
+        // 3. Otherwise split the earliest active segment near its front.
+        let (i, seg) = self
+            .segs
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.unclaimed() >= self.min_split.saturating_mul(2))?;
+        let step = piece.min(seg.unclaimed() / 2);
+        let mut mid = seg.reserved + step;
+        let aligned = mid - mid % ALIGN;
+        if aligned >= seg.reserved + self.min_split
+            && aligned < seg.end.saturating_sub(self.min_split)
+        {
+            mid = aligned;
+        }
+        if mid <= seg.reserved || mid >= seg.end {
+            return None;
         }
         let end = seg.end;
         self.segs[i].end = mid;

@@ -17,11 +17,13 @@ GNU GPL, version 3 or later. Original contributors and third-party credits are r
 ## Features
 
 - Parallel downloads, pause/resume, queues, scheduling and speed limits.
-- Browser integration for Chrome, Edge, Brave, Opera, Vivaldi and Firefox.
+- **Pick files** before downloading: inspect remote `.zip` archives via HTTP Range requests, and scan GitHub Releases, Hugging Face repositories, shared Google Drive folders, HTTP "Index of" folders, and FTP/FTPS folders in Link grabber.
+- **Live video preview while downloading**: opt-in sequential + tail-first scheduling opens videos in your default player automatically while the progress dialog minimizes cleanly.
+- Browser integration for Chrome, Edge, Brave, Opera, Vivaldi and Firefox with selection-aware right-click menus.
 - Video and gallery downloads using verified yt-dlp, ffmpeg and gallery-dl helpers.
 - Public MEGA file and folder downloads, with decryption, integrity checks and proxy support.
 - Torrents and magnet links, RSS feeds and checksum verification.
-- Themes, an English interface, portable mode, command line and MCP support.
+- Themes, circular status icons, concise status tooltips, hideable toolbar (**View → Hide toolbar**), fast pre-warmed Windows Shell context menu (`Ctrl+Click`), `Alt+Click` to open files, portable mode, command line and MCP support.
 
 ## Download for Windows
 
@@ -93,6 +95,12 @@ starts hidden and can be shown using **View → Show categories**. **Add new dow
 fragments and keys are retained. MEGA partial data and resume metadata are kept in Orbit's
 `cache/downloads` folder. Only a verified, completed file is moved to its category folder.
 
+## Pick files and live video preview
+
+- **Remote ZIP picker**: when downloading a `.zip` file, click **Pick files…** in the Download File Info dialog to inspect its Central Directory over HTTP Range requests, filter entries, select only the files you want, and verify CRC-32 checksums on extraction.
+- **Folder and release scanning**: paste a GitHub Releases page, Hugging Face model/dataset/space URL, shared Google Drive folder (Google Docs, Sheets and Slides export to `.docx`, `.xlsx` and `.pptx`), FTP/FTPS folder, or click **Scan folder…** on an HTTP "Index of" page to pick files in Link grabber while preserving folder structure and API-provided SHA-256 checksums. Configure max recursion depth and file-type filters under **Options → Archives**.
+- **Video preview while downloading**: click **Preview** on a video download (from Download File Info, the progress window, or the context menu). Orbit enables sequential + tail-first chunk scheduling for that download only, minimizes the progress window, exposes the playable file in the download folder via hard link, and opens it automatically in your default video player once buffered—completing cleanly even while the player has the file open.
+
 ## Build from source
 
 Use Windows, Rust stable 1.98 or later with the MSVC toolchain, CMake, LLVM and NASM.
@@ -140,14 +148,9 @@ unsigned/untrusted releases. The upstream project's private key is not used by O
 
 ## Logo
 
-The supplied logo is saved as [art/Orbit Download Manager.svg](art/Orbit%20Download%20Manager.svg).
-It supplies the Windows executable/installer icon, app and tray icons, browser extension icons,
-and README logo. Regenerate the assets with:
-
-```powershell
-npm ci --prefix tools/icon
-node tools/icon/build_icon.mjs
-```
+The **Orbit-Fold** logo is saved as [art/Orbit Download Manager.svg](art/Orbit%20Download%20Manager.svg)
+and powers the Windows executable, setup wizard, app and tray icons, browser extension icons,
+toolbar icon, and media overlays.
 
 ## License and credits
 

@@ -3,6 +3,7 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::{OnceLock, mpsc};
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -86,7 +87,115 @@ impl PreparedFileMenu {
     }
 }
 
-/// Show the file's classic Explorer menu in a Shell apartment beside the app's window.
+/// Messages sent to the single persistent warm STA Shell worker.
+enum ServiceMsg {
+    Prewarm(PathBuf),
+    Show {
+        path: PathBuf,
+        moved_away: bool,
+        request: Request,
+    },
+}
+
+fn service() -> Result<&'static mpsc::Sender<ServiceMsg>, String> {
+    static SERVICE: OnceLock<mpsc::Sender<ServiceMsg>> = OnceLock::new();
+    if let Some(tx) = SERVICE.get() {
+        return Ok(tx);
+    }
+    let (tx, rx) = mpsc::channel::<ServiceMsg>();
+    spawn(move || {
+        let mut cached: Option<(PathBuf, Popup)> = None;
+        loop {
+            let msg = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(msg) => msg,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    dispatch_shell_messages();
+                    continue;
+                }
+            };
+            match msg {
+                ServiceMsg::Prewarm(mut path) => {
+                    // Coalesce queued prewarm requests so scrolling through a list only prepares the latest item.
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            ServiceMsg::Prewarm(p) => path = p,
+                            show @ ServiceMsg::Show { .. } => {
+                                handle_show(show, &mut cached);
+                                break;
+                            }
+                        }
+                    }
+                    if cached.as_ref().is_some_and(|(p, _)| p == &path) {
+                        continue;
+                    }
+                    cached = None;
+                    if path.exists()
+                        && let Ok(menu) = Popup::prepare(HWND(null_mut()), &path, false)
+                    {
+                        cached = Some((path, menu));
+                    }
+                }
+                show @ ServiceMsg::Show { .. } => {
+                    handle_show(show, &mut cached);
+                }
+            }
+        }
+    })?;
+    let _ = SERVICE.set(tx);
+    Ok(SERVICE.get().expect("service initialized"))
+}
+
+fn handle_show(msg: ServiceMsg, cached: &mut Option<(PathBuf, Popup)>) {
+    let ServiceMsg::Show {
+        path,
+        moved_away,
+        request,
+    } = msg
+    else {
+        return;
+    };
+    let owner = request.owner();
+    // SAFETY: a plain query for an HWND that may have closed while queued.
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(owner.0) } == 0 {
+        return;
+    }
+    let took_cached =
+        if !moved_away && !request.extended && cached.as_ref().is_some_and(|(p, _)| p == &path) {
+            cached.take().map(|(_, menu)| menu)
+        } else {
+            None
+        };
+    crate::dialogs::file_menu_now(&path, moved_away, |path| {
+        let result = if request.extended {
+            Popup::prepare(owner, path, true).and_then(|menu| menu.track(&request))
+        } else {
+            took_cached
+                .map(Ok)
+                .unwrap_or_else(|| Popup::prepare(owner, path, false))
+                .and_then(|menu| menu.track(&request))
+        };
+        result.map_err(|error| error.to_string())
+    });
+    request.ctx.request_repaint();
+    // Re-prepare in the background so a second open of the same file is instant.
+    if !moved_away
+        && path.exists()
+        && let Ok(menu) = Popup::prepare(HWND(null_mut()), &path, false)
+    {
+        *cached = Some((path, menu));
+    }
+}
+
+/// Pre-warm the classic Explorer context menu for `path` on the persistent warm STA worker.
+pub fn prewarm_file_menu(path: PathBuf) {
+    if let Ok(tx) = service() {
+        let _ = tx.send(ServiceMsg::Prewarm(path));
+    }
+}
+
+/// Show the file's classic Explorer menu using the persistent warm STA Shell apartment so COM and
+/// third-party shell extensions stay loaded and pre-warmed menus open instantly.
 pub fn show_file_menu(
     title: &str,
     path: PathBuf,
@@ -95,14 +204,13 @@ pub fn show_file_menu(
     ctx: egui::Context,
 ) -> Result<(), String> {
     let request = Request::new(title, at, ctx)?;
-    spawn(move || {
-        crate::dialogs::file_menu_now(&path, moved_away, |path| {
-            Popup::prepare(request.owner(), path, request.extended)
-                .and_then(|menu| menu.track(&request))
-                .map_err(|error| error.to_string())
-        });
-        request.ctx.request_repaint();
-    })
+    service()?
+        .send(ServiceMsg::Show {
+            path,
+            moved_away,
+            request,
+        })
+        .map_err(|error| error.to_string())
 }
 
 fn spawn(work: impl FnOnce() + Send + 'static) -> Result<(), String> {

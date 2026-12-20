@@ -2945,10 +2945,10 @@ impl OptionsDialog {
             );
         }
         // i18n: Options → Archives: group box title
-        group(ui, o, 16.0, 335.0, 392.0, 128.0, "Link grabber");
+        group(ui, o, 16.0, 335.0, 392.0, 146.0, "Link grabber");
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 353.0),
+            o + vec2(30.0, 351.0),
             &mut s.grabber_check,
             // i18n: Options → Archives → Link grabber check box (IDM's Download all links looks every link up)
             "Look links up when they arrive (name, size, online)",
@@ -2956,23 +2956,65 @@ impl OptionsDialog {
         );
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 377.0),
+            o + vec2(30.0, 372.0),
             &mut s.grabber_hide_pages,
             "Hide web pages",
             true,
         );
         winui::checkbox_light(
             ui,
-            o + vec2(30.0, 401.0),
+            o + vec2(30.0, 393.0),
             &mut s.cnl_on,
             // i18n: Options → Archives → Link grabber check box: Click'n'Load, a link site's button that sends its links to a program on this computer (port 9666, as JDownloader)
             "Accept Click'n'Load from web pages (port 9666)",
             true,
         );
-        winui::paragraph(
+        text(
             &p,
             o.x + 30.0,
             o.y + 429.0,
+            // i18n: Options → Archives → Link grabber: max recursion depth when scanning folders
+            crate::i18n::t("Folder depth:"),
+            LIGHT_TEXT(),
+        );
+        let depth_opts = ["1", "2", "3", "4", "5", "8", "10"];
+        let depth_vals = [1u32, 2, 3, 4, 5, 8, 10];
+        let depth_idx = depth_vals
+            .iter()
+            .position(|&v| v == s.folder_max_depth)
+            .unwrap_or(4);
+        if let Some(i) = winui::combo_light(
+            ui,
+            r(o, 118.0, 415.0, 56.0, 20.0),
+            &depth_opts,
+            depth_idx,
+            true,
+            "opt-folder-depth",
+        ) {
+            s.folder_max_depth = depth_vals[i];
+        }
+        text(
+            &p,
+            o.x + 184.0,
+            o.y + 429.0,
+            // i18n: Options → Archives → Link grabber: optional extension filter for folder scans
+            crate::i18n::t("Types:"),
+            LIGHT_TEXT(),
+        );
+        let types_resp = winui::edit_light(
+            ui,
+            r(o, 224.0, 415.0, 172.0, 20.0),
+            &mut s.folder_file_types,
+            true,
+            false,
+        );
+        types_resp.on_hover_text(crate::i18n::t(
+            "Optional file types for folder scans, e.g. mp4, pdf, zip (blank = all)",
+        ));
+        winui::paragraph(
+            &p,
+            o.x + 30.0,
+            o.y + 444.0,
             crate::i18n::t(
                 "Tasks → Link grabber, or the browser's \"Download all links\": a split\narchive's volumes are one package, the other links of a page another.",
             ),

@@ -538,17 +538,50 @@ function postOf(url) {
 
 // Where page loads' redirects started, by where they ended (two minutes): Firefox names a
 // download by its last address only, and the app keeps the first (an expired signed link is
-// renewed from it).
+// renewed from it). Also keeps intermediate hops so a tab opened for a redirect chain (e.g.
+// http://github.com/... -> https://github.com/... -> release-assets.githubusercontent.com) closes.
 const redirected = new Map();
 if (ext.webRequest && ext.webRequest.onBeforeRedirect) {
   ext.webRequest.onBeforeRedirect.addListener(
     (d) => {
       forget(redirected, 120000);
-      const first = (redirected.get(d.url) || {}).from || d.url;
-      redirected.set(d.redirectUrl, { from: first, at: Date.now() });
+      const prev = redirected.get(d.url);
+      const from = (prev && prev.from) || d.url;
+      const hops = prev && Array.isArray(prev.hops) ? [...prev.hops, d.url] : [d.url];
+      if (hops.length > 24) hops.splice(0, hops.length - 24);
+      redirected.set(d.redirectUrl, { from, hops, at: Date.now() });
     },
     { urls: ["<all_urls>"], types: PAGE_LOADS },
   );
+}
+
+// Upgrade plaintext http://github.com URLs to https://github.com (HSTS-preloaded host).
+function normalizeDownloadUrl(url) {
+  if (typeof url !== "string") return url;
+  return url.replace(/^http:\/\/github\.com\//i, "https://github.com/");
+}
+
+// Expand a list of URLs with http/https variants and any recorded redirect hops.
+function redirectChainUrls(urls) {
+  const out = new Set();
+  const add = (u) => {
+    if (!u || typeof u !== "string") return;
+    out.add(u);
+    if (/^http:\/\//i.test(u)) out.add(u.replace(/^http:\/\//i, "https://"));
+    else if (/^https:\/\//i.test(u)) out.add(u.replace(/^https:\/\//i, "http://"));
+  };
+  for (const u of urls) {
+    if (!u) continue;
+    add(u);
+    const entry = redirected.get(u);
+    if (entry && Date.now() - entry.at < 120000) {
+      add(entry.from);
+      if (Array.isArray(entry.hops)) {
+        for (const hop of entry.hops) add(hop);
+      }
+    }
+  }
+  return [...out];
 }
 
 // Pages the browser loaded in a tab or frame (two minutes), by address (the listener below).
@@ -2079,12 +2112,14 @@ async function pageOf(item, urls) {
 // rules (file types, excluded sites) don't apply; the host checks them for everything else.
 // `page`: the web page it was started from (`pageOf`).
 async function handOff(d) {
+  const url = normalizeDownloadUrl(d.url);
+  const finalUrl = d.finalUrl ? normalizeDownloadUrl(d.finalUrl) : "";
   const message = {
-    url: d.url,
-    finalUrl: d.finalUrl && d.finalUrl !== d.url ? d.finalUrl : "",
+    url,
+    finalUrl: finalUrl && finalUrl !== url ? finalUrl : "",
     referrer: d.referrer || "",
     ...(d.page && /^https?:\/\//i.test(d.page) && d.page.length <= URL_MAX ? { pageUrl: d.page } : {}),
-    cookies: (await siteCookiesEnabled()) ? await cookieHeader(d.url, d) : "",
+    cookies: (await siteCookiesEnabled()) ? await cookieHeader(url, d) : "",
     filename: d.filename || "",
     // The browser's name is only its address's guess (#948, `addressNamed`): the host checks
     // Options' file types by it, and ODM names the file from the server's own answer.
@@ -2097,7 +2132,7 @@ async function handOff(d) {
     // A page's media from the popup's list (#800): its page's title, for a name the address lacks.
     ...(d.title ? { title: d.title } : {}),
     // Through the browser's proxy too (#42): the one its own request for the file took.
-    ...(await browserProxy(d.finalUrl || d.url, d.incognito)),
+    ...(await browserProxy(finalUrl || url, d.incognito)),
   };
   return native(message);
 }
@@ -2165,7 +2200,9 @@ async function candidate(item, url, clicked = false) {
   // Smaller than Options' minimum (when the browser knows the size already).
   const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize;
   if (r.minKb > 0 && size > 0 && size < r.minKb * 1024) return left("small");
-  if (!(await siteAccess(first))) return left("site-access");
+  if (!(await siteAccess(first)) && !(url !== first && (await siteAccess(url)))) {
+    return left("site-access");
+  }
   return { name };
 }
 
@@ -2290,27 +2327,48 @@ async function megaLink(url, page, incognito, explicit = false) {
 }
 
 // Tabs opened in the last seconds: one the download was opened in (a link opened in a new tab
-// or window, Shift+click) is closed with it, as when the browser keeps the download.
+// or window, Shift+click, or a GitHub release HSTS redirect) is closed with it, as when the
+// browser keeps the download.
 const newTabs = new Map();
+const NEW_TAB_MS = 15000;
 ext.tabs.onCreated.addListener((tab) => {
-  forget(newTabs, 10000);
-  newTabs.set(tab.id, { at: Date.now() });
+  forget(newTabs, NEW_TAB_MS);
+  newTabs.set(tab.id, { at: Date.now(), openerTabId: tab.openerTabId });
 });
 
-async function closeLeftTab(urls) {
-  forget(newTabs, 10000);
-  for (const id of newTabs.keys()) {
+async function closeLeftTabOnce(targets) {
+  forget(newTabs, NEW_TAB_MS);
+  const candidates = new Set(redirectChainUrls(targets));
+  let matched = false;
+  for (const [id, info] of [...newTabs.entries()]) {
     try {
       const tab = await ext.tabs.get(id);
-      const at = tab.pendingUrl || tab.url || "";
+      const pending = tab.pendingUrl || "";
+      const current = tab.url || "";
+      const at = pending || current;
+      const isTarget = Boolean(at && (candidates.has(at) || candidates.has(current) || candidates.has(pending)));
+      const isBlankFromLink = (at === "about:blank" || !at) && (info.openerTabId >= 0 || tab.openerTabId >= 0);
       // Only a tab opened for the download's own address (never a new tab the user opened).
-      if (urls.includes(at)) {
+      if (isTarget || (isBlankFromLink && Date.now() - info.at < 8000)) {
         newTabs.delete(id);
         await ext.tabs.remove(id);
+        matched = true;
       }
     } catch {
       newTabs.delete(id);
     }
+  }
+  return matched;
+}
+
+async function closeLeftTab(urls) {
+  const matched = await closeLeftTabOnce(urls);
+  // A redirect (e.g. http://github.com -> https://github.com -> release-assets) can finish
+  // updating the tab's URL slightly after cancel; retry once after 150 ms.
+  if (!matched && newTabs.size > 0) {
+    setTimeout(() => {
+      closeLeftTabOnce(urls).catch(() => {});
+    }, 150);
   }
 }
 
@@ -2661,12 +2719,13 @@ const decided = new Map();
 
 // A tab opened for the download only (a link opened in a new tab or window), closed with it.
 async function closeDownloadTab(tabId, urls) {
-  forget(newTabs, 10000);
+  forget(newTabs, NEW_TAB_MS);
   if (!(tabId >= 0) || !newTabs.has(tabId)) return;
+  const candidates = new Set(redirectChainUrls(urls));
   try {
     const tab = await ext.tabs.get(tabId);
-    const at = tab.url || "";
-    if (at === "about:blank" || urls.includes(at)) {
+    const at = tab.pendingUrl || tab.url || "";
+    if (at === "about:blank" || !at || candidates.has(at) || candidates.has(tab.url || "")) {
       newTabs.delete(tabId);
       await ext.tabs.remove(tabId);
     }
@@ -2724,20 +2783,75 @@ if (FIREFOX && ext.webRequest && ext.webRequest.onHeadersReceived) {
 
 // Created at install and update (removed first: they persist, and a second create fails), in
 // the browser's language (_locales, from the app's catalogs by tools/extension/locales.py).
+// Serialized so concurrent onInstalled/onStartup calls cannot race removeAll + create.
+let menuQueue = Promise.resolve();
+let selectedMenuVisible = false;
+
 function createMenus() {
-  ext.contextMenus.removeAll(() => {
-    const add = (id, contexts, key) =>
-      ext.contextMenus.create({ id, title: t(key), contexts }, () => void ext.runtime.lastError);
-    add("odm-link", ["link"], "menu_download");
-    add("odm-image", ["image"], "menu_image");
-    add("odm-url", ["selection"], "menu_download");
-    add("odm-selected", ["selection"], "menu_selected");
-    if (mega) {
-      ext.contextMenus.create({
-        id: "odm-mega", title: t("menu_mega"), contexts: ["link"], targetUrlPatterns: mega.targets,
-      }, () => void ext.runtime.lastError);
+  menuQueue = menuQueue
+    .then(
+      () =>
+        new Promise((resolve) => {
+          ext.contextMenus.removeAll(() => {
+            void ext.runtime.lastError;
+            const add = (id, contexts, key, extra = {}) =>
+              ext.contextMenus.create(
+                { id, title: t(key), contexts, ...extra },
+                () => void ext.runtime.lastError,
+              );
+            add("odm-link", ["link"], "menu_download");
+            add("odm-image", ["image"], "menu_image");
+            add("odm-selected", ["selection"], "menu_selected", { visible: false });
+            if (mega) {
+              ext.contextMenus.create(
+                {
+                  id: "odm-mega",
+                  title: t("menu_mega"),
+                  contexts: ["link"],
+                  targetUrlPatterns: mega.targets,
+                },
+                () => void ext.runtime.lastError,
+              );
+            }
+            selectedMenuVisible = false;
+            resolve();
+          });
+        }),
+    )
+    .catch(() => {});
+  return menuQueue;
+}
+
+async function setSelectedMenuVisible(visible, force = false) {
+  if (!ext.contextMenus.update) return;
+  const want = Boolean(visible);
+  if (!force && want === selectedMenuVisible) return;
+  selectedMenuVisible = want;
+  const updateMenu = () =>
+    new Promise((resolve) => {
+      try {
+        const ret = ext.contextMenus.update("odm-selected", { visible: want }, () => {
+          const err = ext.runtime.lastError;
+          resolve(err ? err.message || "error" : null);
+        });
+        if (ret && typeof ret.then === "function") {
+          ret.then(
+            () => resolve(null),
+            (e) => resolve(String((e && e.message) || e)),
+          );
+        }
+      } catch (e) {
+        resolve(String((e && e.message) || e));
+      }
+    });
+  const err = await updateMenu();
+  if (err && /cannot find menu item/i.test(err)) {
+    await createMenus();
+    if (want) {
+      selectedMenuVisible = true;
+      await updateMenu();
     }
-  });
+  }
 }
 
 const DOWNLOADABLE = /^(https?|ftps?|ftpes):\/\//i;
@@ -2853,17 +2967,15 @@ async function askedUrls(urls, page, tab) {
   if (!reply.ok || reply.left) explain(reply.ok ? "too-large" : reply.why);
 }
 
-async function refreshUrlMenu(info, tab) {
+async function refreshSelectionMenu(info, tab) {
   if (!ext.contextMenus.update) return;
-  let visible = urlsInText(info.selectionText).length > 0;
-  if (!visible && tab) visible = (await selectionUrls(info, tab)).length > 0;
-  // A right-click on a link already has Download via Orbit Download Manager.
-  if (info.linkUrl) visible = false;
-  try {
-    await ext.contextMenus.update("odm-url", { visible });
-  } catch {
-    ext.contextMenus.update("odm-url", { visible }, () => void ext.runtime.lastError);
+  // A right-click on a link already has Download via Orbit Download Manager unless multiple links are selected.
+  let hasLinks = urlsInText(info.selectionText).length > 0;
+  if (tab) {
+    const found = await selectionUrls(info, tab);
+    if (found.length > 0) hasLinks = true;
   }
+  await setSelectedMenuVisible(hasLinks, true);
   ext.contextMenus.refresh?.();
 }
 
@@ -2975,37 +3087,50 @@ async function menuClicked(info, tab) {
     await askedDownload(info.srcUrl, page, tab);
     return;
   }
-  if (info.menuItemId === "odm-url") {
-    await askedUrls(await selectionUrls(info, tab), page, tab);
-    return;
-  }
-  if (info.menuItemId === "odm-selected" && tab) {
+  if (info.menuItemId === "odm-selected") {
     let links = [];
-    try {
-      const [res] = await ext.scripting.executeScript({
-        target: { tabId: tab.id, frameIds: [info.frameId || 0] },
-        func: pageLinks,
-        args: [mega?.textPattern || ""],
-      });
-      const result = res?.result;
-      if (result) links = [...new Set([...result.links, ...result.shares.filter((url) => mega?.matches(url))])];
-    } catch {
-      // A page extensions may not read (the browser's own, a store).
+    if (tab) {
+      try {
+        const [res] = await ext.scripting.executeScript({
+          target: { tabId: tab.id, frameIds: [info.frameId || 0] },
+          func: pageLinks,
+          args: [mega?.textPattern || ""],
+        });
+        const result = res?.result;
+        if (result) {
+          links = [...new Set([...(result.links || []), ...(result.shares || []).filter((url) => mega?.matches(url))])];
+        }
+      } catch {
+        // A page extensions may not read (the browser's own, a store).
+      }
     }
-    if (!links.length) links = urlsInText(info.selectionText);
+    for (const url of urlsInText(info.selectionText)) {
+      if (!links.includes(url)) links.push(url);
+    }
     if (!links.length) return;
-    const cookies = (await siteCookiesEnabled()) ? await cookieHeader(info.pageUrl, { incognito, storeId }) : "";
-    const reply = await sendLinks({ links, referrer: info.pageUrl, cookies, private: incognito });
+    if (links.length === 1 && downloadableUrl(links[0])) {
+      await askedDownload(links[0], page, tab);
+      return;
+    }
+    const cookies = (await siteCookiesEnabled()) ? await cookieHeader(info.pageUrl || page, { incognito, storeId }) : "";
+    const reply = await sendLinks({ links, referrer: info.pageUrl || page, cookies, private: incognito });
     // Sent, but a link longer than a whole message was left out: the help page says so.
     if (!reply.ok || reply.left) explain(reply.ok ? "too-large" : reply.why);
   }
 }
 ext.contextMenus.onClicked.addListener(menuClicked);
 ext.contextMenus.onShown?.addListener((info, tab) => {
-  refreshUrlMenu(info, tab).catch(() => {});
+  refreshSelectionMenu(info, tab).catch(() => {});
+});
+// Reset selection-menu visibility when switching tabs or windows so stale state never leaks.
+ext.tabs?.onActivated?.addListener?.(() => {
+  setSelectedMenuVisible(false).catch(() => {});
+});
+ext.windows?.onFocusChanged?.addListener?.(() => {
+  setSelectedMenuVisible(false).catch(() => {});
 });
 // Remove retired items even when an unpacked extension is reloaded at the same version.
-for (const id of ["odm-all"]) {
+for (const id of ["odm-all", "odm-url"]) {
   ext.contextMenus.remove?.(id, () => void ext.runtime.lastError);
 }
 
@@ -3355,6 +3480,14 @@ async function pageMessage(m, sender) {
   if (m.type === "bypass" && typeof m.url === "string") {
     const was = bypass.get(m.url);
     bypass.set(m.url, { at: Date.now(), tab: tab.id, page: page || "", used: Boolean(was && was.used) });
+    return { ok: true };
+  }
+  // Passive selection scanner (page.js): show "Download selected links via Orbit Download Manager"
+  // only when the current selection actually contains downloadable links or URLs.
+  if (m.type === "selection-links") {
+    if (tab.active !== false) {
+      await setSelectedMenuVisible(Boolean(m.hasLinks));
+    }
     return { ok: true };
   }
   if (m.type === "video" && page) {

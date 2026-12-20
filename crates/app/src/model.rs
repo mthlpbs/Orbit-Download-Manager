@@ -880,6 +880,29 @@ impl Job {
             Job::Remote(r) => r.speed_limit(),
         }
     }
+
+    pub fn enable_preview(&self) {
+        if let Job::File(d) = self {
+            d.enable_preview();
+        }
+    }
+
+    pub fn is_preview_ready(&self) -> bool {
+        match self {
+            Job::File(d) => d.is_preview_ready(),
+            _ => false,
+        }
+    }
+
+    pub fn prepare_preview_file(&self) -> std::io::Result<PathBuf> {
+        match self {
+            Job::File(d) => d.prepare_preview_file(),
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "preview not supported for this download type",
+            )),
+        }
+    }
 }
 
 /// A subtitle language a video came without, in the interface language (#68).
@@ -1152,6 +1175,73 @@ impl Item {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         push_log(&mut self.log, now, text.into());
+    }
+
+    /// Concise, user-friendly tooltip for the Status cell (1–2 short lines, never a raw log dump).
+    pub fn status_tooltip(&self) -> String {
+        let t = crate::i18n::t;
+        let line1 = if self.waits_for_address {
+            t("Waiting for a new download link").to_owned()
+        } else {
+            match self.status {
+                Status::Complete => match self.size {
+                    Some(sz) => crate::i18n::fmt(t("Complete · {size}"), &[("size", &size(sz))]),
+                    None => t("Complete").to_owned(),
+                },
+                Status::Downloading => {
+                    let pct = self.fraction().map_or_else(|| self.status_text(), percent);
+                    match self.size {
+                        Some(sz) => format!(
+                            "{} · {pct} ({} / {})",
+                            t("Downloading"),
+                            size(self.downloaded),
+                            size(sz)
+                        ),
+                        None if self.downloaded > 0 => {
+                            format!("{} · {}", t("Downloading"), size(self.downloaded))
+                        }
+                        None => self.status_text(),
+                    }
+                }
+                Status::Stopped => match self.fraction() {
+                    Some(f) => format!("{} · {}", t("Paused"), percent(f)),
+                    None => t("Paused").to_owned(),
+                },
+                Status::Queued => t("Waiting in queue").to_owned(),
+                Status::Error => t("Error").to_owned(),
+            }
+        };
+        let detail = match self.status {
+            Status::Complete => self.dest.parent().map(|p| {
+                let s = p.display().to_string();
+                truncate_chars(&s, 140)
+            }),
+            Status::Error => self
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_chars(s, 140)),
+            Status::Downloading | Status::Stopped => {
+                // Only show a single meaningful recent note if it isn't repetitive timeout noise.
+                self.log
+                    .iter()
+                    .rev()
+                    .map(|(_, text)| text.trim())
+                    .find(|text| {
+                        !text.is_empty()
+                            && !text.contains("much slower than the other connections")
+                            && !text.contains("operation timed out")
+                            && !text.eq_ignore_ascii_case("complete")
+                    })
+                    .map(|s| truncate_chars(s, 120))
+            }
+            Status::Queued => None,
+        };
+        match detail {
+            Some(d) if !d.is_empty() => format!("{line1}\n{d}"),
+            _ => line1,
+        }
     }
 
     /// The last `n` log entries as tooltip lines ("14:02:11  Connected to …").
@@ -1545,8 +1635,21 @@ impl Item {
     }
 
     pub fn refresh_page(&self) -> Option<&str> {
-        self.web_page()
-            .filter(|value| crate::freshlink::web_address(value))
+        let page = self
+            .web_page()
+            .filter(|value| crate::freshlink::web_address(value))?;
+        if is_direct_binary_download_url(page) {
+            return None;
+        }
+        // Never open the raw download URL itself as the refresh web page.
+        if page == self.url.as_str()
+            && self.video.is_none()
+            && self.gallery.is_none()
+            && is_binary_file_name(&self.file_name)
+        {
+            return None;
+        }
+        Some(page)
     }
 
     pub fn supports_link_refresh(&self) -> bool {
@@ -2040,6 +2143,95 @@ pub fn size_list(b: u64) -> String {
     } else {
         size(b)
     }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Whether a URL points directly to a binary release asset (such as GitHub `/releases/download/`).
+pub fn is_direct_binary_download_url(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let path = url.path().to_ascii_lowercase();
+    if (host == "github.com" || host == "www.github.com") && path.contains("/releases/download/") {
+        return true;
+    }
+    host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com"
+}
+
+/// Whether `name` looks like a downloadable binary/archive rather than a web page.
+pub fn is_binary_file_name(name: &str) -> bool {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(
+        ext.as_deref(),
+        Some(
+            "exe"
+                | "msi"
+                | "msix"
+                | "dmg"
+                | "pkg"
+                | "deb"
+                | "rpm"
+                | "appimage"
+                | "zip"
+                | "7z"
+                | "rar"
+                | "tar"
+                | "gz"
+                | "xz"
+                | "zst"
+                | "bz2"
+                | "iso"
+                | "apk"
+                | "mp4"
+                | "mkv"
+                | "webm"
+                | "mov"
+                | "avi"
+                | "mp3"
+                | "flac"
+                | "pdf"
+        )
+    )
+}
+
+/// Whether a file name is a video format suitable for progressive preview while downloading.
+pub fn is_previewable_video(name: &str) -> bool {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(
+        ext.as_deref(),
+        Some(
+            "mp4"
+                | "m4v"
+                | "mkv"
+                | "webm"
+                | "mov"
+                | "avi"
+                | "wmv"
+                | "flv"
+                | "ts"
+                | "m2ts"
+                | "mpg"
+                | "mpeg"
+                | "ogv"
+                | "3gp"
+        )
+    )
 }
 
 /// A compact duration, such as `46 s`, `23 m 46 s`, or `2 h 5 m 10 s`.

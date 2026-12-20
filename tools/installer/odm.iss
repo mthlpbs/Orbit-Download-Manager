@@ -61,6 +61,7 @@ MinVersion=10.0
 WizardStyle=modern
 ShowLanguageDialog=no
 SetupIconFile={#Root}\crates\app\assets\icons\app\odm.ico
+WizardSmallImageFile={#Root}\crates\app\assets\icons\app\odm-wizard-small.bmp
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 OutputDir={#Root}\target\dist

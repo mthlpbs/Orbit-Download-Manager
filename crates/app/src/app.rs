@@ -2,7 +2,8 @@
 //! download list at IDM 6.42's measured positions, plus the download actions behind them.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -459,6 +460,7 @@ fn menu_answer(step: DupStep, start_now: bool) -> &'static str {
 enum Cmd {
     AddUrl,
     ToggleCategories,
+    ToggleHideToolbar,
     ToggleToolbarItem(usize),
     ResetToolbar,
     PathConfiguration,
@@ -476,6 +478,7 @@ enum Cmd {
     Remove,
     /// Shift+Delete: Remove with "Also delete the files from disk" ticked.
     RemoveWithFiles,
+    PreviewVideo,
     Resume,
     StopAll,
     DeleteCompleted,
@@ -1568,10 +1571,25 @@ pub struct App {
     /// Alt is down, and was pressed alone so far (releasing it opens the menu bar).
     alt_down: bool,
     alt_alone: bool,
+    /// Tracks focus transitions so Alt+Tab / dialog dismissal never triggers the Tasks menu.
+    main_was_focused: bool,
     /// The open context / drop-down menu, and its top-left.
     popup: Option<(Popup, Pos2, u64)>,
     /// Counts menu opens: each open is a new menu window, even at the same place.
     popup_serial: u64,
+    /// Background "Pick files" listing requests (Google Drive / Hugging Face / GitHub releases / FTP / Index of).
+    listing_jobs: Vec<Arc<Mutex<Option<Result<odm_engine::listing::ListingResult, String>>>>>,
+    /// Downloads queued to open in the OS default video player once preview buffering is ready.
+    preview_pending: std::collections::HashSet<u64>,
+    /// Downloads started with preview mode enabled (sequential + tail-first scheduling).
+    preview_enabled: std::collections::HashSet<u64>,
+    /// Downloads whose preview has already been opened in the player.
+    preview_opened: std::collections::HashSet<u64>,
+    /// Background partial remote ZIP downloads updating their list row.
+    zip_jobs: Vec<ZipJob>,
+    /// Last completed download whose Windows Shell context menu was pre-warmed.
+    #[cfg(windows)]
+    last_prewarmed_menu: Option<PathBuf>,
     /// The column layout last seen, to notice changes that need saving.
     last_layout: Option<list::Layout>,
     /// Main download queue (0), synchronization queue (1).
@@ -1588,6 +1606,19 @@ pub struct App {
     wake: crate::wake::Waker,
     /// Commands from ipc.rs (command line, second launch, browser).
     commands: std::sync::mpsc::Receiver<ipc::Incoming>,
+}
+
+/// One running partial remote ZIP extraction job.
+struct ZipJob {
+    id: u64,
+    progress: Arc<Mutex<ZipJobProgress>>,
+}
+
+#[derive(Default)]
+struct ZipJobProgress {
+    done: u64,
+    total: u64,
+    finished: Option<Result<Vec<PathBuf>, String>>,
 }
 
 /// The login written in an address (`ftp://user:pass@host/…`), decoded.
@@ -2216,8 +2247,16 @@ impl App {
             open_menu: None,
             alt_down: false,
             alt_alone: false,
+            main_was_focused: false,
             popup: None,
             popup_serial: 0,
+            listing_jobs: Vec::new(),
+            preview_pending: Default::default(),
+            preview_enabled: Default::default(),
+            preview_opened: Default::default(),
+            zip_jobs: Vec::new(),
+            #[cfg(windows)]
+            last_prewarmed_menu: None,
             last_layout: None,
             queues,
             failures: HashMap::new(),
@@ -2462,6 +2501,22 @@ impl App {
                 // i18n: a download's status (state it is in, not a command): it failed
                 Status::Error => "Error",
             },
+            status_kind: if self.extracts.extracting(it.id)
+                || it.finishing(true).is_some()
+                || it.torrent_checking().is_some()
+            {
+                list::StatusKind::Processing
+            } else if it.waits_for_address {
+                list::StatusKind::WaitingLink
+            } else {
+                match it.status {
+                    Status::Complete => list::StatusKind::Complete,
+                    Status::Downloading => list::StatusKind::Downloading,
+                    Status::Stopped => list::StatusKind::Stopped,
+                    Status::Queued => list::StatusKind::Queued,
+                    Status::Error => list::StatusKind::Error,
+                }
+            },
             icon: file_icon(&it.file_name),
             queued: queued.contains(&it.id),
             has_torrent_stats: it.torrent.is_some(),
@@ -2645,7 +2700,12 @@ impl App {
             item.replace_file = fi.replaces();
         }
         self.selection.set(id);
-        if matches!(start, Start::Now) {
+        if matches!(start, Start::Now | Start::Preview) {
+            if matches!(start, Start::Preview) {
+                self.preview_enabled.insert(id);
+                self.preview_pending.insert(id);
+                self.preview_opened.remove(&id);
+            }
             if fi.refresh_needed() && !self.headless {
                 self.ask_new_address(id);
                 return;
@@ -2655,6 +2715,14 @@ impl App {
                 self.kept_answers.insert(id, k);
             }
             self.start(id, true);
+            if matches!(start, Start::Preview) {
+                if !self.progress.iter().any(|p| p.id == id) {
+                    self.progress.push(Progress::new(id, &self.settings));
+                }
+                if let Some(p) = self.progress.iter_mut().find(|p| p.id == id) {
+                    p.start_minimized = true;
+                }
+            }
         } else {
             // "Download Later": the main download queue (IDM's default), or the one picked.
             self.queue_later(vec![id], self.settings.queue_panel_later);
@@ -2720,7 +2788,26 @@ impl App {
                 .keep_category_dir(cat, std::path::Path::new(&dir), &self.downloads);
         }
         let dest = fi.dest();
-        let now = matches!(start, Start::Now);
+        let now = matches!(start, Start::Now | Start::Preview);
+        if matches!(start, Start::Preview) {
+            self.preview_enabled.insert(id);
+            self.preview_pending.insert(id);
+            self.preview_opened.remove(&id);
+            if let Some(live) = self
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .and_then(|i| i.live.as_ref())
+            {
+                live.dl.enable_preview();
+            }
+            if !self.progress.iter().any(|p| p.id == id) {
+                self.progress.push(Progress::new(id, &self.settings));
+            }
+            if let Some(p) = self.progress.iter_mut().find(|p| p.id == id) {
+                p.start_minimized = true;
+            }
+        }
         // A file chosen to be replaced (#1088) is replaced only by a download started with Start
         // or Later: one started behind the dialog (never told to replace anything) starts over
         // under its name, so that a Cancel still leaves the file there as it was.
@@ -4154,6 +4241,7 @@ impl App {
         opts.speed_limit = own_limit.or(self.settings.speed_limit());
         opts.checksum = checksum;
         opts.smart_proxy = smart_proxy;
+        opts.preview_mode = self.preview_enabled.contains(&id);
         let Some(item) = self.item(id) else { return };
         // The file at its place, chosen to be replaced (#1088): replaced as it completes, on a
         // first start and on a resume alike. A place moved since doesn't replace anything.
@@ -8353,6 +8441,11 @@ impl App {
                     dialogs::show_file_menu(ctx, crate::MAIN_TITLE, &d, moved_away, None);
                 }
             }
+            Cmd::PreviewVideo => {
+                if let Some(id) = target {
+                    self.request_video_preview(id);
+                }
+            }
             Cmd::ToggleColumn(i) => self.list.visible[i] = !self.list.visible[i],
             Cmd::LimiterOn | Cmd::LimiterOff => {
                 self.settings.speed_limit_on = cmd == Cmd::LimiterOn;
@@ -8471,6 +8564,11 @@ impl App {
                     self.view = View::All;
                     self.tree_keys = false;
                 }
+                self.dirty = true;
+            }
+            Cmd::ToggleHideToolbar => {
+                self.settings.hide_toolbar = !self.settings.hide_toolbar;
+                self.toolbar_at = 0;
                 self.dirty = true;
             }
             Cmd::ToggleToolbarItem(i) => {
@@ -8611,6 +8709,126 @@ impl App {
         self.poll_moves();
         self.poll_dragged_out();
         self.poll_deferred_torrent_renames();
+        // Poll background "Pick files" listing jobs.
+        let mut completed_listings = Vec::new();
+        self.listing_jobs.retain(|slot| {
+            if let Some(res) = slot.lock().unwrap().take() {
+                completed_listings.push(res);
+                false
+            } else {
+                true
+            }
+        });
+        for res in completed_listings {
+            match res {
+                Ok(listing) => {
+                    let imported: Vec<crate::transfer::Imported> = listing
+                        .files
+                        .into_iter()
+                        .map(|f| crate::transfer::Imported {
+                            url: f.url.to_string(),
+                            package: Some(listing.title.clone()),
+                            relative_path: Some(f.relative_path),
+                            checksum: f.checksum,
+                            size: f.size,
+                            default_checked: Some(f.default_checked),
+                            ..Default::default()
+                        })
+                        .collect();
+                    let notice = listing.notice;
+                    self.show_import(imported, listing.title);
+                    if let Some(g) = &mut self.grabber {
+                        g.notice = notice;
+                    }
+                    dialogs::raise(ctx, dialogs::dialog_viewport("grabber"));
+                }
+                Err(err) => {
+                    if let Some(g) = &mut self.grabber {
+                        g.notice = Some(err);
+                    }
+                }
+            }
+        }
+        // Poll background partial remote ZIP download jobs.
+        let mut zip_done = Vec::new();
+        self.zip_jobs.retain(|job| {
+            let (done, total, finished) = {
+                let mut st = job.progress.lock().unwrap();
+                (st.done, st.total, st.finished.take())
+            };
+            if let Some(item) = self.items.iter_mut().find(|i| i.id == job.id) {
+                item.downloaded = done;
+                if total > 0 {
+                    item.size = Some(total);
+                }
+                self.dirty = true;
+            }
+            if let Some(fin) = finished {
+                zip_done.push((job.id, fin));
+                false
+            } else {
+                true
+            }
+        });
+        for (id, fin) in zip_done {
+            if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+                match fin {
+                    Ok(_) => {
+                        item.status = Status::Complete;
+                        if let Some(sz) = item.size {
+                            item.downloaded = sz;
+                        }
+                        item.error = None;
+                        self.sound(0);
+                    }
+                    Err(e) => {
+                        item.status = Status::Error;
+                        item.error = Some(e);
+                        self.sound(1);
+                    }
+                }
+                self.dirty = true;
+            }
+        }
+        if !self.listing_jobs.is_empty()
+            || !self.zip_jobs.is_empty()
+            || !self.preview_pending.is_empty()
+        {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        // Check pending video previews and open each playable file once buffering is ready.
+        let pending_ids: Vec<u64> = self.preview_pending.iter().copied().collect();
+        for id in pending_ids {
+            let outcome = match self.items.iter().find(|i| i.id == id) {
+                None => Err(()),
+                Some(it) if it.status == Status::Error => Err(()),
+                Some(it) if it.status == Status::Complete => {
+                    self.preview_pending.remove(&id);
+                    self.open_item(id);
+                    continue;
+                }
+                Some(it) => match it.live.as_ref() {
+                    Some(live) if live.dl.is_preview_ready() => {
+                        match live.dl.prepare_preview_file() {
+                            Ok(path) => Ok(Some(path)),
+                            Err(_) => Ok(None),
+                        }
+                    }
+                    _ => Ok(None),
+                },
+            };
+            match outcome {
+                Err(()) => {
+                    self.preview_pending.remove(&id);
+                }
+                Ok(Some(path)) => {
+                    self.preview_pending.remove(&id);
+                    self.preview_opened.insert(id);
+                    dialogs::open_download_now(&path, false);
+                }
+                Ok(None) => {}
+            }
+        }
         if !self.moving.is_empty()
             || !self.renaming.is_empty()
             || !self.rename_checks.is_empty()
@@ -8671,6 +8889,9 @@ impl App {
         }
         for id in &finished {
             self.release_link(*id);
+            self.preview_enabled.remove(id);
+            self.preview_pending.remove(id);
+            self.preview_opened.remove(id);
             self.failures.remove(id);
             let renaming = self.apply_deferred_rename(*id);
             if !renaming {
@@ -9121,6 +9342,13 @@ impl App {
                 self.arrange_menu(),
                 // i18n: noun: the toolbar (submenu of View with its settings)
                 Sub("Toolbar", true, self.toolbar_entries()),
+                I(
+                    // i18n: View menu: hide the main toolbar so the download list covers its space
+                    "Hide tool&bar",
+                    Cmd::ToggleHideToolbar,
+                    true,
+                    self.settings.hide_toolbar,
+                ),
                 Sub("&Tray icon", false, vec![]),
                 off("C&ustomize URL List..."),
                 I(
@@ -9697,6 +9925,14 @@ impl App {
                 && crate::extractq::archive_name(&i.file_name)
         });
         let torrent = it.and_then(|i| i.torrent.as_ref().map(|t| (i, t)));
+        let previewable = it.is_some_and(|i| {
+            !done
+                && crate::model::is_previewable_video(&i.file_name)
+                && matches!(
+                    i.status,
+                    Status::Downloading | Status::Stopped | Status::Queued
+                )
+        });
         let mut entries = vec![
             // i18n: verb: opens the downloaded file
             I("Open", Cmd::Open, done, false),
@@ -9708,6 +9944,11 @@ impl App {
                 done || it.is_some_and(|i| i.torrent.is_some()),
                 false,
             ),
+        ];
+        if previewable {
+            entries.push(I("Preview video", Cmd::PreviewVideo, true, false));
+        }
+        entries.extend([
             Sep,
             I("Move/Rename (Ctrl-M)", Cmd::MoveRename, movable, false),
             Sep,
@@ -9756,7 +9997,7 @@ impl App {
             Sep,
             // i18n: noun: opens the download's Properties window
             I("Properties", Cmd::Properties, sel, false),
-        ];
+        ]);
         #[cfg(windows)]
         if done {
             entries.insert(
@@ -10155,19 +10396,25 @@ impl App {
             d.remove_temp::<bool>(egui::Id::unique("returning-from-options"))
                 .unwrap_or(false)
         });
-        if self.open_menu.is_none()
-            && self.popup.is_none()
+        let focused = ctx.input(|i| i.focused);
+        let just_focused = focused && !self.main_was_focused;
+        self.main_was_focused = focused;
+        if self.popup.is_none()
             && self.options.is_none()
+            && self.file_info.is_none()
+            && self.add_url.is_none()
             && !returning_from_options
-            && ctx.input(|i| i.focused)
+            && focused
+            && !just_focused
             && !typing
         {
             let labels: Vec<String> = chrome::menus(ui.painter())
                 .iter()
                 .map(|(l, ..)| chrome::menu_letter(l))
                 .collect();
-            let (alt_alone, f10, ctrl_f2, letter) = ctx.input(|i| {
+            let (alt_alone, f10, ctrl_f2, letter, letter_raw) = ctx.input(|i| {
                 let mut letter = None;
+                let mut letter_raw = None;
                 for e in &i.events {
                     match e {
                         egui::Event::Key {
@@ -10178,6 +10425,7 @@ impl App {
                         } if !matches!(key, egui::Key::AltLeft | egui::Key::AltRight) => {
                             if modifiers.alt && !modifiers.ctrl && !modifiers.command {
                                 letter = Some(key.name().to_lowercase());
+                                letter_raw = Some(*key);
                             }
                         }
                         // A letter of another script (Cyrillic, Arabic...) typed with Alt.
@@ -10192,11 +10440,13 @@ impl App {
                     i.key_pressed(egui::Key::F10) && i.modifiers.is_none(),
                     i.key_pressed(egui::Key::F2) && i.modifiers.ctrl,
                     letter,
+                    letter_raw,
                 )
             });
             let mut open = None;
+            let mut matched_letter = None;
             if cfg!(target_os = "macos") {
-                if ctrl_f2 {
+                if self.open_menu.is_none() && ctrl_f2 {
                     open = Some(0);
                 }
             } else {
@@ -10204,16 +10454,59 @@ impl App {
                     // The keyboard is in use: access letters show (light mode too).
                     crate::chrome::show_cues(&ctx);
                 }
-                if alt_alone || f10 {
-                    open = Some(0);
-                }
-                if let Some(l) = letter {
-                    open = labels.iter().position(|m| *m == l).or(open);
+                if self.open_menu.is_none() {
+                    if alt_alone || f10 {
+                        open = Some(0);
+                    }
+                    if let Some(l) = letter.as_deref()
+                        && let Some(pos) = labels.iter().position(|m| m == l)
+                    {
+                        open = Some(pos);
+                        matched_letter = Some(l.to_owned());
+                    }
+                } else if alt_alone {
+                    if let Some(old) = self.open_menu.take() {
+                        chrome::reset_popup(&ctx, &format!("menu-{old}"));
+                    }
+                    self.alt_alone = false;
+                } else if let Some(l) = letter.as_deref()
+                    && let Some(pos) = labels.iter().position(|m| m == l)
+                {
+                    open = Some(pos);
+                    matched_letter = Some(l.to_owned());
                 }
             }
             if let Some(i) = open {
                 self.alt_alone = false;
-                self.open_menu = chrome::menubar_next(self.open_menu, MenuBarEvent::Open(i));
+                if let Some(l) = matched_letter {
+                    // Consume the opening Alt+<letter> so chrome::popup() doesn't immediately
+                    // activate an entry with the same access letter on the same frame.
+                    ctx.input_mut(|input| {
+                        input.events.retain(|e| match e {
+                            egui::Event::Key {
+                                key,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } if modifiers.alt && !modifiers.ctrl && !modifiers.command => {
+                                Some(*key) != letter_raw && key.name().to_lowercase() != l
+                            }
+                            egui::Event::Text(t)
+                                if input.modifiers.alt && !input.modifiers.ctrl =>
+                            {
+                                t.to_lowercase() != l
+                            }
+                            _ => true,
+                        });
+                    });
+                    chrome::clear_pending_menu_keys(&ctx);
+                }
+                if let Some(old) = self.open_menu
+                    && old != i
+                {
+                    chrome::reset_popup(&ctx, &format!("menu-{old}"));
+                }
+                self.open_menu = chrome::menubar_next(None, MenuBarEvent::Open(i));
                 chrome::start_keyboard(&ctx, &format!("menu-{i}"));
             }
         } else {
@@ -10223,7 +10516,13 @@ impl App {
 
         // Menu bar and its popups: which menu is open is chrome::menubar_next's to say.
         if let Some(event) = chrome::menu_bar(ui, o, w, self.open_menu) {
+            let old = self.open_menu;
             self.open_menu = chrome::menubar_next(self.open_menu, event);
+            if let Some(prev) = old
+                && self.open_menu != Some(prev)
+            {
+                chrome::reset_popup(&ctx, &format!("menu-{prev}"));
+            }
         }
         // A menu opened by Left or Right is drawn in the same pass as the one it replaces (a
         // second turn): on X11 the bar's menus share one window (chrome::popup), and a pass
@@ -10246,14 +10545,17 @@ impl App {
                 PopupResult::Neighbor(d) => {
                     let n = chrome::menus(ui.painter()).len() as i32;
                     let j = (i as i32 + d).rem_euclid(n) as usize;
+                    chrome::reset_popup(&ctx, &format!("menu-{i}"));
                     chrome::start_keyboard(&ctx, &format!("menu-{j}"));
                     Some(MenuBarEvent::Open(j))
                 }
                 PopupResult::Chosen(c) => {
                     chosen = Some((c, None));
+                    chrome::reset_popup(&ctx, &format!("menu-{i}"));
                     Some(MenuBarEvent::Chosen)
                 }
                 PopupResult::Dismissed => {
+                    chrome::reset_popup(&ctx, &format!("menu-{i}"));
                     // Shut by a press on a title: its click (on release) is `menu_bar`'s. Not
                     // by Escape with the pointer merely resting on the bar.
                     let press =
@@ -10273,8 +10575,8 @@ impl App {
         }
 
         let visible_toolbar_bits = (1 << TOOLBAR_BUTTONS.len()) - 1;
-        let toolbar_shown =
-            self.settings.hidden_toolbar_items & visible_toolbar_bits != visible_toolbar_bits;
+        let toolbar_shown = !self.settings.hide_toolbar
+            && (self.settings.hidden_toolbar_items & visible_toolbar_bits != visible_toolbar_bits);
         let pane_top = if toolbar_shown {
             chrome::pane_top()
         } else {
@@ -10507,13 +10809,12 @@ impl App {
             self.list.scroll = 0.0;
             self.list_view = self.view;
         }
-        // The Status cell's tip, the download's recent events: made for the row under the
-        // pointer only (twelve dated lines for every row, every frame, before).
+        // The Status cell's tip: concise status summary without raw timeout log spam.
         let items = &self.items;
         let tip = |i: usize| {
             ids.get(i)
                 .and_then(|id| items.iter().find(|it| it.id == *id))
-                .map_or(String::new(), |it| it.log_lines(12))
+                .map_or(String::new(), |it| it.status_tooltip())
         };
         let r = list::show(
             ui,
@@ -10531,6 +10832,39 @@ impl App {
         }
         if let Some(pick) = r.pick {
             self.selection.apply(pick, &ids);
+        }
+        // Pre-warm the classic Windows Shell context menu for the selected completed download so
+        // opening it via Ctrl+Click or File Explorer menu is instant.
+        #[cfg(windows)]
+        if let Some(id) = self.selection.one()
+            && let Some(item) = self.items.iter().find(|it| it.id == id)
+            && item.status == Status::Complete
+            && !item.moved_away
+            && self.last_prewarmed_menu.as_deref() != Some(item.dest.as_path())
+        {
+            self.last_prewarmed_menu = Some(item.dest.clone());
+            crate::win32::prewarm_file_menu(item.dest.clone());
+        }
+        if let Some(i) = r.alt_open {
+            self.open_item(ids[i]);
+        }
+        if let Some((i, pos)) = r.file_menu {
+            let id = ids[i];
+            if !self.selection.contains(id) {
+                self.selection.set(id);
+            }
+            if let Some(item) = self.items.iter().find(|it| it.id == id) {
+                #[cfg(windows)]
+                if item.status == Status::Complete {
+                    let dest = item.dest.clone();
+                    let moved_away = item.moved_away;
+                    dialogs::show_file_menu(&ctx, crate::MAIN_TITLE, &dest, moved_away, Some(pos));
+                } else {
+                    self.open_popup(Popup::Item(Some(id)), pos);
+                }
+                #[cfg(not(windows))]
+                self.open_popup(Popup::Item(Some(id)), pos);
+            }
         }
         if let Some(i) = r.properties {
             self.properties(ids[i]);
@@ -10694,12 +11028,171 @@ impl App {
         dialogs::raise(ctx, dialogs::dialog_viewport("grabber"));
     }
 
+    fn request_video_preview(&mut self, id: u64) {
+        self.preview_enabled.insert(id);
+        self.preview_opened.remove(&id);
+        let status = self.items.iter().find(|i| i.id == id).map(|i| i.status);
+        match status {
+            Some(Status::Complete) => self.open_item(id),
+            Some(_) => {
+                self.preview_pending.insert(id);
+                if let Some(live) = self
+                    .items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .and_then(|i| i.live.as_ref())
+                {
+                    live.dl.enable_preview();
+                } else {
+                    self.start(id, true);
+                }
+                if let Some(p) = self.progress.iter_mut().find(|p| p.id == id) {
+                    p.start_minimized = true;
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn open_listing_source(
+        &mut self,
+        url: url::Url,
+        kind: odm_engine::listing::SourceKind,
+        context: ipc::Command,
+        ctx: &egui::Context,
+    ) {
+        let slot: Arc<Mutex<Option<Result<odm_engine::listing::ListingResult, String>>>> =
+            Arc::new(Mutex::new(None));
+        let slot_bg = slot.clone();
+        let request = self.request_parts(&url, None, &context, false);
+        let listing_opts = odm_engine::listing::ListingOptions {
+            max_depth: self.settings.folder_max_depth.clamp(1, 20) as usize,
+            allowed_extensions: odm_engine::listing::parse_extensions(
+                &self.settings.folder_file_types,
+            ),
+            hf_token: None,
+        };
+        let ctx_bg = ctx.clone();
+        self.listing_jobs.push(slot);
+        // Ensure Link grabber is visible right away with the source title.
+        let label = match kind {
+            odm_engine::listing::SourceKind::GoogleDriveFolder => {
+                crate::i18n::t("Google Drive folder").to_owned()
+            }
+            odm_engine::listing::SourceKind::HuggingFace => {
+                crate::i18n::t("Hugging Face repository").to_owned()
+            }
+            odm_engine::listing::SourceKind::GitHubRelease => {
+                crate::i18n::t("GitHub release").to_owned()
+            }
+            odm_engine::listing::SourceKind::FtpFolder => crate::i18n::t("FTP folder").to_owned(),
+            odm_engine::listing::SourceKind::ServerFolder => {
+                crate::i18n::t("Server folder").to_owned()
+            }
+        };
+        let (downloads, s) = (&self.downloads, &self.settings);
+        let grabber = self.grabber.get_or_insert_with(|| {
+            crate::grabber::Grabber::new(
+                downloads.clone(),
+                s.category_dirs.clone(),
+                s.grabber_hide_pages,
+                s.extract_delete,
+            )
+        });
+        grabber.notice = Some(crate::i18n::fmt(
+            crate::i18n::t("Scanning {source}..."),
+            &[("source", &label)],
+        ));
+        dialogs::raise(ctx, dialogs::dialog_viewport("grabber"));
+        self.rt.spawn(async move {
+            let res = odm_engine::listing::list_source(
+                &url,
+                kind,
+                &request.headers,
+                &request.opts,
+                &listing_opts,
+                odm_engine::CancellationToken::new(),
+            )
+            .await
+            .map_err(|e| e.to_string());
+            *slot_bg.lock().unwrap() = Some(res);
+            ctx_bg.request_repaint();
+        });
+    }
+
+    fn start_partial_zip_download(
+        &mut self,
+        url: url::Url,
+        dest_dir: PathBuf,
+        entries: Vec<odm_engine::remote_zip::RemoteZipEntry>,
+        fi: &FileInfo,
+        start_now: bool,
+    ) {
+        let total: u64 = entries.iter().map(|e| e.uncompressed_size).sum();
+        let display_dest = dest_dir.join(
+            fi.dest()
+                .file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new("selected-files")),
+        );
+        let id = self.push_item(
+            url.clone(),
+            display_dest,
+            fi.category,
+            fi.description().to_owned(),
+            Some(total),
+            fi.login.clone(),
+            fi.context.clone(),
+            crate::i18n::mark("partial ZIP"),
+        );
+        if !start_now {
+            self.queue_later(vec![id], self.settings.queue_panel_later);
+            self.dirty = true;
+            return;
+        }
+        let progress = Arc::new(Mutex::new(ZipJobProgress::default()));
+        let progress_bg = progress.clone();
+        let cancel = odm_engine::CancellationToken::new();
+        let RequestParts { headers, opts } =
+            self.request_parts(&url, fi.login.as_ref(), &fi.context, fi.direct);
+        if let Some(item) = self.item(id) {
+            item.status = Status::Downloading;
+            item.downloaded = 0;
+            item.last_try = Some(crate::clock::now().to_rfc3339());
+        }
+        self.selection.set(id);
+        self.dirty = true;
+        self.rt.spawn(async move {
+            let p_cb = progress_bg.clone();
+            let res = odm_engine::remote_zip::download_entries(
+                &url,
+                &headers,
+                &opts,
+                &dest_dir,
+                &entries,
+                move |done, total, _name| {
+                    let mut st = p_cb.lock().unwrap();
+                    st.done = done;
+                    st.total = total;
+                },
+                cancel,
+            )
+            .await;
+            let mut st = progress_bg.lock().unwrap();
+            st.finished = Some(res.map_err(|e| e.to_string()));
+        });
+        self.zip_jobs.push(ZipJob { id, progress });
+    }
+
     /// Download File Info for an address from Add URL, the browser (`context`) or the command
     /// line. One at a time: another that arrives meanwhile waits its turn (the browser has
     /// already given its own copy up, so none may be dropped).
     fn open_file_info(&mut self, new: dialogs::NewUrl, context: ipc::Command, ctx: &egui::Context) {
         if odm_engine::mega::is_folder(&new.url) {
             self.open_mega_folder(&new.url, ctx);
+            return;
+        }
+        if let Some(kind) = odm_engine::listing::detect_source(&new.url) {
+            self.open_listing_source(new.url, kind, context, ctx);
             return;
         }
         if self.file_info.is_some() {
@@ -11476,12 +11969,27 @@ impl App {
                 let Ok(url) = url::Url::parse(&d.url) else {
                     continue;
                 };
+                let rel_path = d.relative_path.clone();
+                let item_checksum = d.checksum.clone();
+                let item_size = d.size.or(size);
                 let category = Category::of(&name);
-                let dir = if pk.folder.as_os_str().is_empty() {
+                let mut dir = if pk.folder.as_os_str().is_empty() {
                     self.settings.category_dir(category, &self.downloads)
                 } else {
                     pk.folder.clone()
                 };
+                // Preserve relative folder tree from folder / Hugging Face / Drive / Release scans.
+                if let Some(rel) = rel_path.as_deref() {
+                    let parts: Vec<&str> = rel
+                        .split('/')
+                        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+                        .collect();
+                    if parts.len() > 1 {
+                        for sub in &parts[..parts.len() - 1] {
+                            dir.push(odm_engine::naming::sanitize(sub));
+                        }
+                    }
+                }
                 // Numbered on as it starts if the name is taken then (#743): no disk here, for
                 // each of thousands of links.
                 let dest = odm_engine::naming::guess(&dir, &name);
@@ -11497,7 +12005,7 @@ impl App {
                     dest,
                     category,
                     String::new(),
-                    size,
+                    item_size,
                     None,
                     context,
                     crate::i18n::mark("by Link grabber"),
@@ -11507,8 +12015,14 @@ impl App {
                 if let Some(i) = self.items.last_mut().filter(|i| i.id == id) {
                     i.package = Some(tag.clone());
                     i.number_at_start = true;
+                    // Attach API-provided checksum (e.g. Hugging Face LFS / GitHub release SHA-256).
+                    if let Some(raw_ck) = item_checksum.as_deref()
+                        && let Some(parsed) = odm_engine::verify::Hash::parse(raw_ck)
+                    {
+                        i.checksum = Some(parsed);
+                    }
                     // A name the server didn't give (none looked up) may still change.
-                    if size.is_none() {
+                    if item_size.is_none() {
                         i.name_from_url = true;
                     }
                 }
@@ -12613,6 +13127,19 @@ impl App {
                 self.category_for_file_info = true;
                 self.run(Cmd::AddCategory, None, ctx);
             }
+            if std::mem::take(&mut fi.scan_server_folder) {
+                if let Some(id) = fi.early.take() {
+                    self.stop(id);
+                    self.after_stop.push((id, None));
+                }
+                self.open_listing_source(
+                    fi.url,
+                    odm_engine::listing::SourceKind::ServerFolder,
+                    fi.context,
+                    ctx,
+                );
+                return;
+            }
             // The folder a download goes to is remembered for the Save As drop list.
             if matches!(out, Outcome::Done(_))
                 && let Some(dir) = fi.dest().parent()
@@ -12626,6 +13153,12 @@ impl App {
             // The address was edited after the early start, or "Download through" changed (#44):
             // that download is the old one's. It goes; the new one starts early in its turn
             // (start_early).
+            if std::mem::take(&mut fi.zip_cancel_early)
+                && let Some(id) = fi.early.take()
+            {
+                self.stop(id);
+                self.after_stop.push((id, None));
+            }
             if let Some(id) = fi.early
                 && self.item(id).is_some_and(|i| {
                     i.url != fi.url
@@ -12661,12 +13194,42 @@ impl App {
                         self.stop(id);
                         self.after_stop.push((id, None));
                     }
-                    self.show_window(ctx);
+                    self.alt_down = false;
+                    self.alt_alone = false;
+                    ctx.data_mut(|d| {
+                        d.insert_temp(egui::Id::unique("returning-from-options"), true);
+                    });
                 }
-                Outcome::Done(start) => match fi.early {
-                    Some(id) => self.adopt_early(&fi, id, start),
-                    None => self.add(&mut fi, start),
-                },
+                Outcome::Done(start) => {
+                    self.alt_down = false;
+                    self.alt_alone = false;
+                    ctx.data_mut(|d| {
+                        d.insert_temp(egui::Id::unique("returning-from-options"), true);
+                    });
+                    if let Some((zip_url, entries)) = fi.take_zip_selection() {
+                        if let Some(id) = fi.early.take() {
+                            self.stop(id);
+                            self.after_stop.push((id, None));
+                        }
+                        let dest_dir = fi
+                            .dest()
+                            .parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(|| self.downloads.clone());
+                        self.start_partial_zip_download(
+                            zip_url,
+                            dest_dir,
+                            entries,
+                            &fi,
+                            !matches!(start, Start::Later),
+                        );
+                    } else {
+                        match fi.early {
+                            Some(id) => self.adopt_early(&fi, id, start),
+                            None => self.add(&mut fi, start),
+                        }
+                    }
+                }
             }
         }
         self.refresh_dialogs(ctx);
@@ -12713,6 +13276,7 @@ impl App {
             }
             p.hidden = false;
             if let Some(item) = self.items.iter().find(|i| i.id == p.id) {
+                p.preview_buffering = self.preview_pending.contains(&p.id);
                 let was_expanded = p.shows_details();
                 actions.push((p.id, p.show(ctx, item, item.snap.as_ref())));
                 let expanded = p.shows_details();
@@ -12728,6 +13292,7 @@ impl App {
                 progress::Action::None => {}
                 progress::Action::Pause => self.stop_by_hand(id),
                 progress::Action::Resume => self.start(id, true),
+                progress::Action::Preview => self.request_video_preview(id),
                 progress::Action::Cancel => {
                     let active = !self.stopped_by_hand.contains(&id)
                         && self.item(id).is_some_and(|item| item.live.is_some());

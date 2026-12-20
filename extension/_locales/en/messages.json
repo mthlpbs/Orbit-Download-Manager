@@ -70,7 +70,7 @@
     "description": "shown when Orbit received the request but declined the download"
   },
   "menu_selected": {
-    "message": "Download selected links with Orbit Download Manager",
+    "message": "Download selected links via Orbit Download Manager",
     "description": "command in the browser's right-click menu on selected text: download the links in the selection; keep the name Orbit Download Manager as it is"
   },
   "status_connected": {

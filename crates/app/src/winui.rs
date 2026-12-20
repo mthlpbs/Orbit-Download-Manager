@@ -6286,19 +6286,19 @@ fn to_tray_glyph(p: &Painter, c: Pos2, ink: Stroke, rtl: bool) {
     to_tray_glyph_sized(p, c, ink, rtl, 1.0);
 }
 
-/// [`to_tray_glyph`] `size` times as large.
+/// Clean Windows 11-style "hide to notification area" glyph (#63): a crisp 9 × 7 window outline
+/// with a solid tray badge in the bottom-right corner (bottom-left in RTL) — clearly distinct from
+/// a download arrow.
 fn to_tray_glyph_sized(p: &Painter, c: Pos2, ink: Stroke, rtl: bool, size: f32) {
-    let s = if rtl { -size } else { size };
-    let at = |x: f32, y: f32| c + vec2(s * x, size * y);
-    // The dash, where Minimize's is (y + 0.5 keeps a 1 px line on the pixel grid).
-    p.line_segment([at(-5.0, 0.5), at(1.0, 0.5)], ink);
-    // The arrow from the dash's end, down to the end side at 45°, and its open head; the head's
-    // strokes on half pixels, so they stay one pixel wide at 100 %.
-    p.line_segment([at(1.0, 0.5), at(4.5, 4.0)], ink);
-    p.add(egui::Shape::line(
-        vec![at(4.5, 1.5), at(4.5, 4.5), at(1.5, 4.5)],
-        ink,
-    ));
+    let at = |x: f32, y: f32| c + vec2(size * x, size * y);
+    let win = Rect::from_min_max(at(-4.5, -3.5), at(4.5, 3.5));
+    p.rect_stroke(win, 1.0 * size, ink, egui::StrokeKind::Middle);
+    let badge = if rtl {
+        Rect::from_min_max(at(-3.5, 0.5), at(-1.0, 2.5))
+    } else {
+        Rect::from_min_max(at(1.0, 0.5), at(3.5, 2.5))
+    };
+    p.rect_filled(badge, 0.3 * size, ink.color);
 }
 
 /// A title bar we draw ourselves, with Windows 11's caption buttons (#63). Used on Windows,

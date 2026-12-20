@@ -918,7 +918,7 @@ impl About {
 // Keyboard shortcuts
 
 /// Every shortcut the main window answers (keep in step with `app.rs` and `list.rs`).
-const SHORTCUTS: [(&str, &str); 29] = [
+const SHORTCUTS: [(&str, &str); 30] = [
     ("Ctrl+N", "Add a download (Add URL)"),
     (
         "Ctrl+B",
@@ -927,6 +927,7 @@ const SHORTCUTS: [(&str, &str); 29] = [
     ("Ctrl+F", "Find a download"),
     ("F3", "Find the next match"),
     ("Enter", "Open the selected download"),
+    ("Alt+click", "Open the clicked download"),
     ("Alt+Enter", "Properties of the selected download"),
     ("Ctrl+M / F2", "Move or rename the selected download"),
     ("Delete", "Delete the selected downloads (asks first)"),
@@ -935,7 +936,7 @@ const SHORTCUTS: [(&str, &str); 29] = [
         "Delete the selected downloads and their files (asks first)",
     ),
     ("Ctrl+A", "Select all downloads"),
-    ("Ctrl+click", "Select or unselect one more download"),
+    ("Ctrl+click", "Open the file context menu"),
     ("Shift+click", "Select every download up to this one"),
     ("Drag on blank space", "Select the downloads in the box"),
     ("Up / Down", "Select the previous / next download"),

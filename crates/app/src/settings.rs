@@ -487,6 +487,19 @@ pub struct Settings {
     pub cnl_on: bool,
     /// Click'n'Load: the sites asked about, each allowed (true) or blocked, by host.
     pub cnl_sites: Vec<(String, bool)>,
+    /// Folder / "Index of" / FTP scanning: maximum recursion depth (default 5).
+    #[serde(default = "default_folder_max_depth")]
+    pub folder_max_depth: u32,
+    /// Folder / "Index of" / FTP scanning: optional comma/space-separated extensions filter.
+    #[serde(default)]
+    pub folder_file_types: String,
+    /// View menu: hide the main toolbar so the download list expands to fill its space.
+    #[serde(default)]
+    pub hide_toolbar: bool,
+}
+
+fn default_folder_max_depth() -> u32 {
+    5
 }
 
 /// Options → File types defaults (IDM 6.42), shared with the browser host (odm_ipc::capture).
@@ -662,6 +675,9 @@ impl Default for Settings {
             grabber_hide_pages: true,
             cnl_on: false,
             cnl_sites: Vec::new(),
+            folder_max_depth: default_folder_max_depth(),
+            folder_file_types: String::new(),
+            hide_toolbar: false,
         }
     }
 }

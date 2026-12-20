@@ -515,6 +515,135 @@ async fn within<T>(limit: Duration, f: impl Future<Output = Result<T, Error>>) -
         .unwrap_or_else(|_| Err(net(NetKind::Timeout, "")))
 }
 
+/// One entry returned by [`list_dir`] (`MLSD` or `LIST`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FtpEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+}
+
+/// List the entries of an FTP directory using `MLSD` when supported, falling back to `LIST`.
+/// Skips `.` and `..`.
+pub async fn list_dir(
+    url: &Url,
+    headers: &HeaderMap,
+    opts: &Options,
+) -> Result<Vec<FtpEntry>, Error> {
+    let site = Site::new(url, headers, opts)?;
+    let mut session = site.connect().await?;
+    let dir = site.path.trim_end_matches('/');
+    let arg = if dir.is_empty() { None } else { Some(dir) };
+    let mut entries = Vec::new();
+    match tokio::time::timeout(site.read_timeout, session.mlsd(arg)).await {
+        Ok(Ok(lines)) => {
+            for line in lines {
+                if let Some(e) = parse_mlsd_line(&line) {
+                    entries.push(e);
+                }
+            }
+            let _ = session.quit().await;
+            return Ok(entries);
+        }
+        Ok(Err(_)) | Err(_) => {}
+    }
+    let lines = tokio::time::timeout(site.read_timeout, session.list(arg))
+        .await
+        .map_err(|_| net(NetKind::Timeout, ""))?
+        .map_err(|e| failure(e, NetKind::Lost))?;
+    let _ = session.quit().await;
+    for line in lines {
+        if let Some(e) = parse_list_line(&line) {
+            entries.push(e);
+        }
+    }
+    Ok(entries)
+}
+
+fn parse_mlsd_line(line: &str) -> Option<FtpEntry> {
+    let (facts, raw_name) = line.split_once(' ')?;
+    let name = raw_name.trim_matches(['\r', '\n']);
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let mut is_dir = false;
+    let mut size = None;
+    for part in facts.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            if k.eq_ignore_ascii_case("type") {
+                if v.eq_ignore_ascii_case("cdir") || v.eq_ignore_ascii_case("pdir") {
+                    return None;
+                }
+                is_dir = v.eq_ignore_ascii_case("dir");
+            } else if k.eq_ignore_ascii_case("size") {
+                size = v.trim().parse::<u64>().ok();
+            }
+        }
+    }
+    Some(FtpEntry {
+        name: name.to_owned(),
+        is_dir,
+        size: if is_dir { None } else { size },
+    })
+}
+
+fn parse_list_line(line: &str) -> Option<FtpEntry> {
+    let trimmed = line.trim_matches(['\r', '\n']);
+    if trimmed.is_empty() || trimmed.starts_with("total ") {
+        return None;
+    }
+    // Unix format: drwxr-xr-x 2 user group 4096 Jan 01 12:00 name
+    if matches!(trimmed.as_bytes().first(), Some(b'd' | b'-' | b'l')) && trimmed.len() > 10 {
+        let is_dir = trimmed.starts_with('d');
+        let mut parts = trimmed.split_whitespace();
+        let _perms = parts.next()?;
+        let _links = parts.next()?;
+        let _user = parts.next()?;
+        let _group = parts.next()?;
+        let size = parts.next().and_then(|s| s.parse::<u64>().ok());
+        let _mon = parts.next()?;
+        let _day = parts.next()?;
+        let time_or_year = parts.next()?;
+        // Find where the name starts after the 8th whitespace-delimited field.
+        let base = time_or_year.as_ptr() as usize - trimmed.as_ptr() as usize + time_or_year.len();
+        let rest = trimmed.get(base..)?.trim_start();
+        let name = if trimmed.starts_with('l') {
+            rest.split_once(" -> ").map_or(rest, |(n, _)| n)
+        } else {
+            rest
+        };
+        if name.is_empty() || name == "." || name == ".." {
+            return None;
+        }
+        return Some(FtpEntry {
+            name: name.to_owned(),
+            is_dir,
+            size: if is_dir { None } else { size },
+        });
+    }
+    // DOS/IIS format: 01-01-25  12:00PM       <DIR>          foldername
+    let mut parts = trimmed.split_whitespace();
+    let _date = parts.next()?;
+    let _time = parts.next()?;
+    let kind_or_size = parts.next()?;
+    let base = kind_or_size.as_ptr() as usize - trimmed.as_ptr() as usize + kind_or_size.len();
+    let name = trimmed.get(base..)?.trim_start();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let is_dir = kind_or_size.eq_ignore_ascii_case("<DIR>");
+    let size = if is_dir {
+        None
+    } else {
+        kind_or_size.parse::<u64>().ok()
+    };
+    Some(FtpEntry {
+        name: name.to_owned(),
+        is_dir,
+        size,
+    })
+}
+
 fn net(kind: NetKind, cause: &str) -> Error {
     if cause.contains(crate::tls::NO_ROOTS) {
         return Error::NoCertificates;

@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 #[path = "win32/file_menu.rs"]
 mod file_menu;
-pub use file_menu::{PreparedFileMenu, show_file_menu};
+pub use file_menu::{PreparedFileMenu, prewarm_file_menu, show_file_menu};
 
 /// 32-bit Windows: `SetWindowLongPtrW` is `SetWindowLongW` there, whose value is 32 bits (all a
 /// pointer is on it); taking a pointer-sized value as the 64-bit one does, the calls below are the
@@ -2281,6 +2281,16 @@ unsafe extern "system" fn main_minimize_proc(
 ) -> LRESULT {
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND;
     const SC_MINIMIZE: usize = 0xF020;
+    const SC_KEYMENU: usize = 0xF100;
+    const WM_MENUCHAR: u32 = 0x0120;
+    // Keep Alt+Space (0x20) for the system window menu; suppress Windows taking Alt/Alt+<key>
+    // so egui handles menu bar shortcuts (Alt+T, Alt+F, etc.) without beeping or stealing focus.
+    if msg == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_KEYMENU && lparam != 0x20 {
+        return 0;
+    }
+    if msg == WM_MENUCHAR {
+        return 1 << 16; // MNC_CLOSE << 16
+    }
     if msg == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_MINIMIZE {
         let caught = MAIN_MINIMIZE.with(|m| {
             let Ok(mut m) = m.try_borrow_mut() else {

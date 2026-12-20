@@ -5522,6 +5522,7 @@ dependencies = [
  "core-foundation-sys",
  "craft-atomic",
  "crc32fast",
+ "flate2",
  "futures",
  "hex",
  "hickory-resolver",

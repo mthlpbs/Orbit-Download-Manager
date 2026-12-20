@@ -221,6 +221,8 @@ pub struct Options {
     /// file at a fraction of it: yt-dlp's `http_chunk_size`, #769). None: each connection asks
     /// for its whole part at once. HTTP only, never with a POST.
     pub request_cap: Option<u64>,
+    /// Opt-in sequential + tail-first scheduling for video preview while downloading.
+    pub preview_mode: bool,
     /// Tests and measurements: a disk slower than the network, behind a write cache, whose
     /// flush holds every write to the file (as NTFS's does, #361, #782). None: the real disk.
     #[doc(hidden)]
@@ -310,6 +312,7 @@ impl Default for Options {
             page_title: None,
             page: None,
             request_cap: None,
+            preview_mode: false,
             slow_disk: None,
         }
     }
@@ -1477,6 +1480,10 @@ impl Download {
             held: Default::default(),
             checked: Default::default(),
             settle: Default::default(),
+            work_base_path: Mutex::new(None),
+            dest_path: Mutex::new(None),
+            preview_requested: std::sync::atomic::AtomicBool::new(false),
+            preview_linked: std::sync::atomic::AtomicBool::new(false),
         });
         let task = tokio::spawn(f(shared.clone(), cancel.clone()));
         Download {
@@ -1501,6 +1508,83 @@ impl Download {
 
     pub fn speed_limit(&self) -> Option<u64> {
         self.shared.limiter.get()
+    }
+
+    /// Opt in to sequential + tail-first chunk scheduling so a video can be played while it
+    /// downloads. Safe to call before or during the download.
+    pub fn enable_preview(&self) {
+        self.shared.preview_requested.store(true, Ordering::Relaxed);
+        let dest = self.shared.dest_path.lock().unwrap().clone();
+        if let Some(p) = self.shared.planner.lock().unwrap().as_mut() {
+            let size = p.size();
+            let tail = dest
+                .as_deref()
+                .map_or((2 * 1024 * 1024).min(size / 4), |d| {
+                    preview_tail_for(d, size)
+                });
+            p.enable_preview(tail);
+        }
+    }
+
+    /// Whether enough contiguous data from byte 0 (and EOF metadata tail, when applicable) has
+    /// been written to start playing the video in an external player.
+    pub fn is_preview_ready(&self) -> bool {
+        let dest = self.shared.dest_path.lock().unwrap().clone();
+        let min_head = dest
+            .as_deref()
+            .map_or(2 * 1024 * 1024, preview_head_threshold);
+        if let Some(p) = self.shared.planner.lock().unwrap().as_ref() {
+            return p.preview_ready(min_head);
+        }
+        let snap = self.snapshot();
+        dest.is_some() && snap.downloaded >= min_head
+    }
+
+    /// Expose a playable video file at `<dest>` in the download folder (via NTFS/POSIX hard link
+    /// to `<part>` on the same volume, falling back to `<part>` if cross-device) so the user's
+    /// default video player can play it while downloading without locking finalization.
+    pub fn prepare_preview_file(&self) -> io::Result<PathBuf> {
+        let dest = self
+            .shared
+            .dest_path
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "destination not ready"))?;
+        let base = self
+            .shared
+            .work_base_path
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| dest.clone());
+        let part = naming::part_path(&base);
+        if self.shared.preview_linked.load(Ordering::Relaxed) && dest.exists() {
+            return Ok(dest);
+        }
+        if !part.exists() {
+            return if dest.exists() {
+                Ok(dest)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "partial download file not found",
+                ))
+            };
+        }
+        if !dest.exists() {
+            if let Some(parent) = dest.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::hard_link(&part, &dest) {
+                Ok(()) => {
+                    self.shared.preview_linked.store(true, Ordering::Relaxed);
+                    return Ok(dest);
+                }
+                Err(_) => return Ok(part),
+            }
+        }
+        Ok(part)
     }
 
     pub async fn wait(self) -> Result<Outcome, Error> {
@@ -1542,10 +1626,52 @@ impl Found {
 
 /// Where temporary `.odm.part` and `.odm.json` files live: inside `opts.mega_cache`
 /// (hashed by final destination, matching MEGA downloads) when configured, else beside `dest`.
+/// When `opts.preview_mode` is on, always keep the part file beside `dest` so hard-linking the
+/// playable video file stays on the same volume.
 fn work_base(url: &Url, dest: &Path, opts: &Options) -> PathBuf {
+    if opts.preview_mode {
+        return dest.to_owned();
+    }
     match opts.mega_cache.as_deref() {
         Some(cache) => crate::mega::cache_base(url, dest, Some(cache)),
         None => dest.to_owned(),
+    }
+}
+
+fn open_part_options() -> std::fs::OpenOptions {
+    let mut opts = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE so video players can read
+        // a previewed file smoothly while Orbit writes to it.
+        opts.share_mode(0x7);
+    }
+    opts
+}
+
+fn preview_tail_for(dest: &Path, size: u64) -> u64 {
+    let ext = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let want = match ext.as_str() {
+        "mp4" | "m4v" | "mov" | "mkv" | "webm" => 4 * 1024 * 1024,
+        _ => 1024 * 1024,
+    };
+    want.min(size / 4)
+}
+
+fn preview_head_threshold(dest: &Path) -> u64 {
+    let ext = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "m4v" | "mov" | "mkv" | "webm" => 2 * 1024 * 1024,
+        _ => 1024 * 1024,
     }
 }
 
@@ -1630,6 +1756,10 @@ struct Shared {
     /// Stopped and still writing (`State::Stopping`): its place waits for it until `run` has
     /// let go of everything (#1328).
     settle: Mutex<Option<naming::Settling>>,
+    work_base_path: Mutex<Option<PathBuf>>,
+    dest_path: Mutex<Option<PathBuf>>,
+    preview_requested: std::sync::atomic::AtomicBool,
+    preview_linked: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -2563,11 +2693,16 @@ async fn run_fresh(
     })
     .await?;
     downloading(shared, &dest, size, ranges);
+    *shared.dest_path.lock().unwrap() = Some(dest.clone());
+    *shared.work_base_path.lock().unwrap() = Some(work_base(&req.url, &dest, &opts));
     let file = Arc::new(file);
 
     let size = if let Some(size) = size {
         let mut planner = Planner::new(size, opts.min_split);
         planner.set_preempt_after(preempt_after);
+        if opts.preview_mode || shared.preview_requested.load(Ordering::Relaxed) {
+            planner.enable_preview(preview_tail_for(&dest, size));
+        }
         *shared.planner.lock().unwrap() = Some(planner);
         let mut saved = ResumeState::new(
             req.url.clone(),
@@ -2715,7 +2850,7 @@ async fn open_destination(
             if let Some(parent) = part.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let file = std::fs::OpenOptions::new()
+            let file = open_part_options()
                 .read(true)
                 .write(true)
                 .create(true)
@@ -2775,7 +2910,7 @@ fn claim_free(
                 std::fs::create_dir_all(parent)?;
             }
             // Read too: reconnecting connections re-read their last bytes (overlap check).
-            match std::fs::OpenOptions::new()
+            match open_part_options()
                 .read(true)
                 .write(true)
                 .create_new(true)
@@ -2842,11 +2977,16 @@ async fn run_fresh_ftp(
     })
     .await?;
     downloading(shared, &dest, size, ranges);
+    *shared.dest_path.lock().unwrap() = Some(dest.clone());
+    *shared.work_base_path.lock().unwrap() = Some(work_base(&req.url, &dest, &opts));
     let file = Arc::new(file);
     let first = Body::Ftp(first);
     let size = if let Some(size) = size {
         let mut planner = Planner::new(size, opts.min_split);
         planner.set_preempt_after(preempt_after);
+        if opts.preview_mode || shared.preview_requested.load(Ordering::Relaxed) {
+            planner.enable_preview(preview_tail_for(&dest, size));
+        }
         *shared.planner.lock().unwrap() = Some(planner);
         // No password on disk: whoever resumes gives the login again.
         let url = crate::ftp::without_password(&req.url);
@@ -3016,13 +3156,16 @@ async fn run_resume(
     // Through a service account (#44), the service is asked for today's link even when the
     // state holds none of its links (the download went directly until now).
     let refreshed = if browser.is_none()
-        && (opts.unlocker.is_some() || (opts.post.is_some() && saved.url != saved.final_url))
+        && (opts.unlocker.is_some()
+            || (opts.post.is_some() && saved.url != saved.final_url)
+            || (is_github_asset(&saved.final_url) && saved.url != saved.final_url))
     {
         let post = opts.post.as_ref();
         let agent = opts.site_agent();
+        let origin_url = upgrade_hsts(&saved.url).unwrap_or_else(|| saved.url.clone());
         refresh_final_url(
             &client,
-            &saved.url,
+            &origin_url,
             &headers,
             post,
             agent,
@@ -3051,7 +3194,7 @@ async fn run_resume(
     // them as it went).
     headers = refreshed_headers.unwrap_or_else(|| scoped_headers(&headers, &saved.url, &url));
     let post = post_for(&opts, final_get, &mut headers);
-    let file = std::fs::OpenOptions::new()
+    let file = open_part_options()
         .read(true)
         .write(true)
         .open(&part)
@@ -3090,6 +3233,11 @@ async fn run_resume(
     let mut planner = Planner::resume(saved.size, opts.min_split, &saved.segments)
         .map_err(|_| bad("segments do not cover the file"))?;
     planner.set_preempt_after(PREEMPT_MIN);
+    if opts.preview_mode || shared.preview_requested.load(Ordering::Relaxed) {
+        planner.enable_preview(preview_tail_for(&saved.dest, saved.size));
+    }
+    *shared.dest_path.lock().unwrap() = Some(saved.dest.clone());
+    *shared.work_base_path.lock().unwrap() = Some(work_base(&saved.url, &saved.dest, &opts));
     *shared.planner.lock().unwrap() = Some(planner);
     {
         let mut v = shared.view.lock().unwrap();
@@ -3271,6 +3419,7 @@ async fn finish(
     let dest = dest.to_owned();
     let base = base.to_owned();
     let shared_for_log = shared;
+    let was_preview_linked = shared.preview_linked.load(Ordering::Relaxed);
     let (outcome, events) =
         tokio::task::spawn_blocking(move || -> Result<(Outcome, Vec<String>), Error> {
             let mut events = Vec::new();
@@ -3293,6 +3442,23 @@ async fn finish(
             drop(file);
             let part = naming::part_path(&base);
             let original = &dest;
+            // If this download was exposed for live video preview via a hard link to `original`,
+            // simply unlink `part` (dropping the link count 2 -> 1) so playback continues smoothly
+            // with zero Windows sharing violation.
+            if was_preview_linked && original.exists() && part.exists() {
+                let _ = std::fs::remove_file(&part);
+                let _ = std::fs::remove_file(state_path(&base));
+                if base != *original {
+                    let _ = std::fs::remove_file(state_path(original));
+                }
+                return Ok((
+                    Outcome {
+                        path: original.to_owned(),
+                        size,
+                    },
+                    events,
+                ));
+            }
             let numbered = || {
                 let dir = original.parent().unwrap_or(Path::new("."));
                 let name = original
@@ -3921,6 +4087,31 @@ async fn browser_ask(
 /// credentials scoped to it (`scoped_headers`), the pages' cookies added; and how long the last
 /// request took to answer (a page's wait and its own request not counted: the time to first byte).
 #[allow(clippy::too_many_arguments)]
+/// Upgrade plaintext HTTP URLs for HSTS-preloaded hosts (e.g. `github.com`) to HTTPS.
+fn upgrade_hsts(url: &Url) -> Option<Url> {
+    if url.scheme() == "http"
+        && url
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
+    {
+        let mut upgraded = url.clone();
+        if upgraded.set_scheme("https").is_ok() {
+            return Some(upgraded);
+        }
+    }
+    None
+}
+
+fn is_github_asset(url: &Url) -> bool {
+    url.host_str().is_some_and(|h| {
+        let h = h.to_ascii_lowercase();
+        h == "release-assets.githubusercontent.com"
+            || h == "objects.githubusercontent.com"
+            || h.ends_with(".release-assets.githubusercontent.com")
+            || h.ends_with(".objects.githubusercontent.com")
+    })
+}
+
 async fn get(
     client: &Client,
     url: Url,
@@ -3931,6 +4122,9 @@ async fn get(
     cancel: &CancellationToken,
 ) -> Result<(Response, HeaderMap, Duration), Error> {
     let (mut url, mut headers) = (url, headers);
+    if let Some(https) = upgrade_hsts(&url) {
+        url = https;
+    }
     // A site's link is asked at its file's address (a Drive link: Drive's file host), the same
     // party, so the user's cookies go too. A form's POST goes where it was given.
     if post.is_none() {

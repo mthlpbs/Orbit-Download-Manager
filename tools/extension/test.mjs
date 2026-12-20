@@ -516,11 +516,12 @@ const ok = (what) => {
   await settle();
   assert.ok(calls.some((c) => c[0] === "openTab" && c[1].endsWith("#not-installed")));
   const items = calls.filter((c) => c[0] === "menu-item").map((c) => c[1].id);
-  assert.deepEqual(items, ["odm-link", "odm-image", "odm-url", "odm-selected", "odm-mega"]);
+  assert.deepEqual(items, ["odm-link", "odm-image", "odm-selected", "odm-mega"]);
   const titles = Object.fromEntries(calls.filter((c) => c[0] === "menu-item").map((c) => [c[1].id, c[1].title]));
   assert.equal(titles["odm-link"], "Über Orbit herunterladen");
   assert.equal(titles["odm-image"], "Dieses Bild herunterladen");
-  assert.equal(titles["odm-url"], "Über Orbit herunterladen");
+  assert.equal(titles["odm-selected"], "Ausgewählte Links herunterladen");
+  assert.equal(calls.find((c) => c[0] === "menu-item" && c[1].id === "odm-selected")[1].visible, false);
   ok("installed without the app: the help page, the menus");
 }
 
@@ -839,25 +840,26 @@ const ok = (what) => {
   assert.ok(image, "an image is handed over");
   assert.equal(image.explicit, true);
   await listeners.menu({
-    menuItemId: "odm-url",
+    menuItemId: "odm-selected",
     selectionText: "See https://files.test/a.zip, please.",
     pageUrl: "https://x/",
   }, { id: 1, incognito: false });
   await settle();
   const selected = natives(calls).find((m) => m.url === "https://files.test/a.zip");
-  assert.ok(selected, "a selected URL is handed over");
+  assert.ok(selected, "a single selected URL is handed over directly");
   assert.equal(selected.explicit, true);
   const beforeStale = natives(calls).length;
   await listeners.menu({ menuItemId: "odm-all", pageUrl: "https://x/" }, { id: 1, incognito: false });
+  await listeners.menu({ menuItemId: "odm-url", pageUrl: "https://x/" }, { id: 1, incognito: false });
   await settle();
-  assert.equal(natives(calls).length, beforeStale, "a retired command sends nothing");
+  assert.equal(natives(calls).length, beforeStale, "retired commands send nothing");
   await listeners.menu({ menuItemId: "odm-selected", pageUrl: "https://x/" }, { id: 1, incognito: false });
   await settle();
   assert.equal(natives(calls).find((m) => m.links), undefined, "no selected links: nothing collected");
   const hyper = fakeApi({ firefox: false, pageLinks: { links: ["https://x/file.zip"], shares: [] } });
   load(hyper.api, false);
   await settle();
-  await hyper.listeners.menu({ menuItemId: "odm-url", selectionText: "file.zip", pageUrl: "https://x/" }, { id: 1, incognito: false });
+  await hyper.listeners.menu({ menuItemId: "odm-selected", selectionText: "file.zip", pageUrl: "https://x/" }, { id: 1, incognito: false });
   await settle();
   assert.equal(natives(hyper.calls).find((m) => m.url === "https://x/file.zip")?.explicit, true);
   const many = fakeApi({ firefox: false, pageLinks: ["https://x/1.zip", "https://x/2.zip"] });
@@ -874,10 +876,17 @@ const ok = (what) => {
   load(shown.api, false);
   await shown.listeners.menuShown({ selectionText: "https://files.test/a.zip", pageUrl: "https://x/" }, { id: 1 });
   await settle();
-  assert.ok(shown.calls.some((c) => c[0] === "menu-update" && c[1] === "odm-url" && c[2].visible === true));
+  assert.ok(shown.calls.some((c) => c[0] === "menu-update" && c[1] === "odm-selected" && c[2].visible === true));
   await shown.listeners.menuShown({ selectionText: "no address here", pageUrl: "https://x/" }, { id: 1 });
   await settle();
-  assert.ok(shown.calls.some((c) => c[0] === "menu-update" && c[1] === "odm-url" && c[2].visible === false));
+  assert.ok(shown.calls.some((c) => c[0] === "menu-update" && c[1] === "odm-selected" && c[2].visible === false));
+  // Chromium passive selection scanner message toggles odm-selected visibility
+  await shown.listeners.message({ type: "selection-links", hasLinks: true }, { id: shown.api.runtime.id, tab: { id: 1, active: true, url: "https://x/" }, frameId: 0 }, () => {});
+  await settle();
+  assert.equal(shown.calls.filter((c) => c[0] === "menu-update" && c[1] === "odm-selected").at(-1)[2].visible, true);
+  await shown.listeners.message({ type: "selection-links", hasLinks: false }, { id: shown.api.runtime.id, tab: { id: 1, active: true, url: "https://x/" }, frameId: 0 }, () => {});
+  await settle();
+  assert.equal(shown.calls.filter((c) => c[0] === "menu-update" && c[1] === "odm-selected").at(-1)[2].visible, false);
   ok("context menu: links, selected URLs, images, and selected-link collection");
 }
 

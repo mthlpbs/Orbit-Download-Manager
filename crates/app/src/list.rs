@@ -83,6 +83,22 @@ const OLD_STATUS_WIDTH: f32 = 65.0;
 /// A cell's text starts 6 px in and ends 3 px before the column's separator, its last pixel.
 pub const CELL_PAD: f32 = 6.0 + 3.0 + 1.0;
 
+/// The Status column's icon width (14 px icon + 4 px gap before text).
+const STATUS_ICON_W: f32 = 18.0;
+
+/// Visual icon category for a row in the Status column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum StatusKind {
+    Complete,
+    Downloading,
+    Stopped,
+    #[default]
+    Queued,
+    Processing,
+    WaitingLink,
+    Error,
+}
+
 /// The Status column's default width (#736) in the interface language `code`, whose 100 % is
 /// written `full`: [`DEFAULT_WIDTHS`]'s, or wider where `measure` (the list's font) needs it
 /// for the widest of what the cell says while a file is checked or a video joined.
@@ -91,7 +107,7 @@ pub fn status_width(code: &str, full: &str, measure: impl Fn(&str) -> f32) -> f3
         .iter()
         .map(|s| measure(s))
         .fold(0.0, f32::max);
-    DEFAULT_WIDTHS[STATUS].max((need + CELL_PAD).ceil())
+    DEFAULT_WIDTHS[STATUS].max((need + CELL_PAD + STATUS_ICON_W).ceil())
 }
 
 /// What the Status cell says at its widest while a file is checked or a video joined, in
@@ -410,6 +426,8 @@ impl ListState {
 pub struct Row {
     /// What the Status filter sees: Downloading, Stopped, Waiting, Complete or Error.
     pub status_group: &'static str,
+    /// Vector icon shown beside the Status cell text.
+    pub status_kind: StatusKind,
     pub icon: IconKey,
     /// In a queue: the Q column shows a queue icon (IDM: stacked files).
     pub queued: bool,
@@ -432,6 +450,10 @@ pub struct ListResponse {
     pub pick: Option<Pick>,
     /// Double-click on this row.
     pub double_clicked: Option<usize>,
+    /// Alt+Click on this row: open the downloaded file directly.
+    pub alt_open: Option<usize>,
+    /// Ctrl+Click (or Ctrl+Right-Click) on this row: open the modern file context menu.
+    pub file_menu: Option<(usize, Pos2)>,
     /// The selected rows were dragged, from this one (#1210): their files go out, as Explorer's
     /// do (the app decides what they carry). A row not selected is selected first.
     pub drag_out: Option<usize>,
@@ -1086,6 +1108,8 @@ pub fn show(
                 let tx = if *c == 0 {
                     icons.paint_in(ui, &bp, row.icon.clone(), pos2(x0 + 4.0, top));
                     x0 + 22.0
+                } else if *c == STATUS {
+                    x0 + 6.0 + STATUS_ICON_W
                 } else {
                     x0 + 6.0
                 };
@@ -1098,14 +1122,9 @@ pub fn show(
                     );
                 }
                 let cell = Rect::from_min_max(pos2(*x0, top), pos2(*x1 - 1.0, top + row_h()));
+                let cell_clip = bp.with_clip_rect(screen(cell.intersect(body)));
                 if *c == SOURCE {
-                    let cut = chip(
-                        &bp.with_clip_rect(screen(cell.intersect(body))),
-                        &font,
-                        (*x0, *x1),
-                        top,
-                        &row.cells[*c],
-                    );
+                    let cut = chip(&cell_clip, &font, (*x0, *x1), top, &row.cells[*c]);
                     let hovered = resp
                         .hover_pos()
                         .map(english)
@@ -1115,16 +1134,22 @@ pub fn show(
                     }
                     continue;
                 }
+                if *c == 2 {
+                    // Size column uses the original left-aligned text format.
+                }
+                if *c == STATUS {
+                    paint_status_icon(&cell_clip, row.status_kind, *x0 + 5.0, top, sel);
+                }
                 let value = cell_text(*c, &row.cells[*c]);
-                let s = winui::ellipsize(&bp, &font, &value, x1 - tx - 3.0);
+                let s = winui::ellipsize(&bp, &font, &value, (x1 - tx - 3.0).max(0.0));
                 // A cut cell shows its whole text on hover (Windows' list label tip); the
-                // Status cell shows the download's recent events.
+                // Status cell shows the download's concise status summary.
                 if resp
                     .hover_pos()
                     .map(english)
                     .is_some_and(|h| cell.contains(h))
                 {
-                    let tip = if *c == 3 {
+                    let tip = if *c == STATUS {
                         let events = status_tip(idx);
                         match &row.status_whole {
                             Some(whole) if events.is_empty() => whole.clone(),
@@ -1142,9 +1167,8 @@ pub fn show(
                         cut_under_pointer = Some(row.cells[*c].clone());
                     }
                 }
-                let clip = bp.with_clip_rect(screen(cell.intersect(body)));
                 // A failed download's Status and Description (the reason) in the error colour.
-                let failed = row.status_group == "Error" && (*c == 3 || *c == 7);
+                let failed = row.status_group == "Error" && (*c == STATUS || *c == 7);
                 let ink = if sel {
                     winui::SELECTION_TEXT()
                 } else if failed {
@@ -1152,7 +1176,7 @@ pub fn show(
                 } else {
                     TEXT()
                 };
-                text_font(&clip, font.clone(), tx, top + 12.0, &s, ink);
+                text_font(&cell_clip, font.clone(), tx, top + 12.0, &s, ink);
             }
         }
         // The grid line is the item's own last row (top + 16), so icons are not clipped; in
@@ -1276,30 +1300,47 @@ pub fn show(
         && body.contains(pos)
     {
         if resp.clicked() {
-            // Windows: Ctrl+click puts a row in or out, Shift+click selects from the anchor,
-            // Ctrl+Shift+click adds that range; a click on blank space clears (not with Ctrl).
-            out.pick = match (row_at(pos), mods.command, mods.shift) {
-                (Some(i), false, false) => Some(Pick::Only(i)),
-                (Some(i), true, false) => Some(Pick::Toggle(i)),
-                (Some(to), ctrl, true) => Some(Pick::Range { to, add: ctrl }),
-                (None, false, _) => Some(Pick::Clear),
-                (None, true, _) => None,
-            };
+            // Alt+Click opens the file directly; Ctrl+Click opens the modern file context menu.
+            // Shift+Click / Ctrl+Shift+Click preserve range multi-select; plain click selects one.
+            match (row_at(pos), mods.alt, mods.command, mods.shift) {
+                (Some(i), true, false, false) => {
+                    out.pick = Some(Pick::Only(i));
+                    out.alt_open = Some(i);
+                }
+                (Some(i), _, true, false) => {
+                    out.pick = Some(if selected.get(i).copied().unwrap_or(false) {
+                        Pick::Focus(i)
+                    } else {
+                        Pick::Only(i)
+                    });
+                    out.file_menu = Some((i, on_screen));
+                }
+                (Some(i), _, false, false) => out.pick = Some(Pick::Only(i)),
+                (Some(to), _, ctrl, true) => out.pick = Some(Pick::Range { to, add: ctrl }),
+                (None, _, false, _) => out.pick = Some(Pick::Clear),
+                (None, _, true, _) => {}
+            }
         }
         if resp.double_clicked() {
             out.double_clicked = row_at(pos);
         }
         if resp.secondary_clicked() {
             // A right-click inside the selection keeps it (the menu acts on all of it); outside,
-            // the row alone is selected; on blank space the selection is cleared. The menu opens
-            // at the pointer (IDM opens the blank-space one at the list's centre; user decision).
+            // the row alone is selected; on blank space the selection is cleared.
+            // Ctrl+Right-Click opens the modern file context menu directly.
             let row = row_at(pos);
             out.pick = Some(match row {
                 Some(i) if selected.get(i).copied().unwrap_or(false) => Pick::Focus(i),
                 Some(i) => Pick::Only(i),
                 None => Pick::Clear,
             });
-            out.context = Some((row, on_screen));
+            if mods.command
+                && let Some(i) = row
+            {
+                out.file_menu = Some((i, on_screen));
+            } else {
+                out.context = Some((row, on_screen));
+            }
         }
     }
     // Shift+F10 / the Menu key: the focused row's menu, under it.
@@ -1411,7 +1452,11 @@ fn fit_width(p: &egui::Painter, font: &egui::FontId, col: usize, rows: &[Row]) -
     let measure = |s: &str| winui::text_width_font(p, font.clone(), s);
     // The title, with room for the sort arrow and the filter funnel.
     let title = measure(crate::i18n::tc("column", TITLES[col])) + 6.0 + 24.0;
-    let lead = if col == 0 { 22.0 } else { 6.0 };
+    let lead = match col {
+        0 => 22.0,
+        STATUS => 6.0 + STATUS_ICON_W,
+        _ => 6.0,
+    };
     let cells = rows
         .iter()
         .map(|r| lead + measure(&cell_text(col, crate::i18n::t(&r.cells[col]))) + 8.0)
@@ -1420,6 +1465,146 @@ fn fit_width(p: &egui::Painter, font: &egui::FontId, col: usize, rows: &[Row]) -
         // The queue icon and the source chip have their own sizes.
         1 | SOURCE => DEFAULT_WIDTHS[col],
         _ => title.max(cells).ceil().max(MIN_WIDTH),
+    }
+}
+
+/// Draw a crisp 14 × 14 vector status badge centered vertically in the row at English x `left`.
+fn paint_status_icon(p: &egui::Painter, kind: StatusKind, left: f32, top: f32, selected: bool) {
+    let dark = crate::theme::dark();
+    let base = match kind {
+        StatusKind::Complete => {
+            if dark {
+                Color32::from_rgb(0x3f, 0xb9, 0x50)
+            } else {
+                Color32::from_rgb(0x1f, 0x88, 0x3d)
+            }
+        }
+        StatusKind::Downloading => {
+            if dark {
+                Color32::from_rgb(0x38, 0xbd, 0xf8)
+            } else {
+                Color32::from_rgb(0x09, 0x69, 0xda)
+            }
+        }
+        StatusKind::Stopped | StatusKind::WaitingLink => {
+            if dark {
+                Color32::from_rgb(0xe5, 0xa0, 0x0d)
+            } else {
+                Color32::from_rgb(0xb0, 0x78, 0x00)
+            }
+        }
+        StatusKind::Queued => {
+            if dark {
+                Color32::from_rgb(0x8b, 0x94, 0x9e)
+            } else {
+                Color32::from_rgb(0x6e, 0x77, 0x81)
+            }
+        }
+        StatusKind::Processing => {
+            if dark {
+                Color32::from_rgb(0xa3, 0x71, 0xf7)
+            } else {
+                Color32::from_rgb(0x82, 0x50, 0xdf)
+            }
+        }
+        StatusKind::Error => {
+            if dark {
+                Color32::from_rgb(0xf8, 0x51, 0x49)
+            } else {
+                Color32::from_rgb(0xcf, 0x22, 0x2e)
+            }
+        }
+    };
+    let ink = if selected {
+        winui::SELECTION_TEXT()
+    } else {
+        base
+    };
+    let cx = winui::at(pos2(left, top), 14.0).x + 7.0;
+    let cy = top + row_h() * 0.5;
+    let c = pos2(cx, cy);
+    let r = 6.0;
+    let stroke = egui::Stroke::new(1.35, ink);
+    p.circle_stroke(c, r, stroke);
+    match kind {
+        StatusKind::Complete => {
+            p.add(egui::Shape::line(
+                vec![
+                    c + egui::vec2(-2.7, 0.2),
+                    c + egui::vec2(-0.8, 2.2),
+                    c + egui::vec2(2.8, -2.0),
+                ],
+                stroke,
+            ));
+        }
+        StatusKind::Downloading => {
+            p.line_segment(
+                [c + egui::vec2(0.0, -3.0), c + egui::vec2(0.0, 2.6)],
+                stroke,
+            );
+            p.add(egui::Shape::line(
+                vec![
+                    c + egui::vec2(-2.4, 0.3),
+                    c + egui::vec2(0.0, 2.7),
+                    c + egui::vec2(2.4, 0.3),
+                ],
+                stroke,
+            ));
+        }
+        StatusKind::Stopped => {
+            p.line_segment(
+                [c + egui::vec2(-1.6, -2.3), c + egui::vec2(-1.6, 2.3)],
+                stroke,
+            );
+            p.line_segment(
+                [c + egui::vec2(1.6, -2.3), c + egui::vec2(1.6, 2.3)],
+                stroke,
+            );
+        }
+        StatusKind::Queued => {
+            p.line_segment(
+                [c + egui::vec2(0.0, -2.7), c + egui::vec2(0.0, 0.3)],
+                stroke,
+            );
+            p.line_segment([c + egui::vec2(0.0, 0.3), c + egui::vec2(2.2, 1.5)], stroke);
+        }
+        StatusKind::Processing => {
+            // Two short opposed arcs suggesting activity.
+            p.line_segment(
+                [c + egui::vec2(-2.2, -1.6), c + egui::vec2(1.8, -1.6)],
+                stroke,
+            );
+            p.line_segment(
+                [c + egui::vec2(1.8, -1.6), c + egui::vec2(0.5, -2.9)],
+                stroke,
+            );
+            p.line_segment(
+                [c + egui::vec2(2.2, 1.6), c + egui::vec2(-1.8, 1.6)],
+                stroke,
+            );
+            p.line_segment(
+                [c + egui::vec2(-1.8, 1.6), c + egui::vec2(-0.5, 2.9)],
+                stroke,
+            );
+        }
+        StatusKind::WaitingLink => {
+            p.line_segment(
+                [c + egui::vec2(-2.2, 0.0), c + egui::vec2(2.2, 0.0)],
+                stroke,
+            );
+            p.circle_stroke(c + egui::vec2(-1.6, 0.0), 1.4, stroke);
+            p.circle_stroke(c + egui::vec2(1.6, 0.0), 1.4, stroke);
+        }
+        StatusKind::Error => {
+            p.line_segment(
+                [c + egui::vec2(-2.2, -2.2), c + egui::vec2(2.2, 2.2)],
+                stroke,
+            );
+            p.line_segment(
+                [c + egui::vec2(2.2, -2.2), c + egui::vec2(-2.2, 2.2)],
+                stroke,
+            );
+        }
     }
 }
 
@@ -1851,6 +2036,13 @@ mod tests {
         cells[SOURCE] = source.into();
         Row {
             status_group: status,
+            status_kind: match status {
+                "Complete" => StatusKind::Complete,
+                "Downloading" => StatusKind::Downloading,
+                "Stopped" => StatusKind::Stopped,
+                "Error" => StatusKind::Error,
+                _ => StatusKind::Queued,
+            },
             icon: IconKey::Silk("page_white"),
             queued,
             has_torrent_stats: source == "Torrent",
@@ -2123,6 +2315,7 @@ mod tests {
         let rows: Vec<Row> = (0..3)
             .map(|i| Row {
                 status_group: "Complete",
+                status_kind: StatusKind::Complete,
                 icon: IconKey::Silk("page_white"),
                 queued: false,
                 has_torrent_stats: false,

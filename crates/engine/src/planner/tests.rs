@@ -455,3 +455,49 @@ proptest! {
         world.finish();
     }
 }
+
+#[test]
+fn preview_mode_fetches_tail_first_then_sequential_head() {
+    let size = 20 * 1024 * 1024;
+    let tail = 2 * 1024 * 1024;
+    let mut p = Planner::new(size, 64 * 1024);
+    p.enable_preview(tail);
+    assert!(p.is_preview_mode());
+    assert!(!p.preview_ready(2 * 1024 * 1024));
+
+    // Worker 0 gets the reserved EOF metadata tail segment first.
+    let a0 = p.assign(0, None).unwrap();
+    assert_eq!(a0.to, size);
+    assert_eq!(a0.from, size - tail);
+
+    // Worker 1 gets the first sequential piece from byte 0.
+    let a1 = p.assign(1, None).unwrap();
+    assert_eq!(a1.from, 0);
+    assert_eq!(a1.to, PREVIEW_PIECE_SIZE);
+
+    // Worker 2 gets the next sequential piece immediately after Worker 1.
+    let a2 = p.assign(2, None).unwrap();
+    assert_eq!(a2.from, PREVIEW_PIECE_SIZE);
+    assert_eq!(a2.to, PREVIEW_PIECE_SIZE * 2);
+
+    // Committing head alone is not preview-ready until tail finishes.
+    let _ = p.claim(1, a1.from, a1.to - a1.from);
+    assert!(p.commit(1, a1.to).is_some());
+    assert_eq!(p.contiguous_from_zero(), PREVIEW_PIECE_SIZE);
+    assert!(!p.preview_ready(PREVIEW_PIECE_SIZE));
+
+    // Once tail commits, preview_ready flips true.
+    let _ = p.claim(0, a0.from, a0.to - a0.from);
+    assert!(p.commit(0, a0.to).is_some());
+    assert!(p.preview_ready(PREVIEW_PIECE_SIZE));
+    check_invariants(&p);
+}
+
+#[test]
+fn normal_mode_leaves_preview_off() {
+    let mut p = Planner::new(10 * 1024 * 1024, 12 * 1024);
+    assert!(!p.is_preview_mode());
+    p.prepare_fresh(4);
+    assert_eq!(p.segments().len(), 4);
+    check_invariants(&p);
+}

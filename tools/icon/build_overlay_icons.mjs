@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 
 const root = new URL("../../", import.meta.url);
 const names = ["audio", "chevron", "close", "cookie", "download", "hide", "more", "settings", "site", "subtitles", "video"];
-const sources = [["logo", "art/Orbit Download Manager.svg"], ...names.map((name) => [name, `extension/assets/overlay-${name}.svg`])];
+const sources = [["logo", "extension/assets/overlay-logo.svg"], ...names.map((name) => [name, `extension/assets/overlay-${name}.svg`])];
 const icons = await Promise.all(sources.map(async ([name, path]) => {
   const svg = (await readFile(new URL(path, root), "utf8")).trim();
   const references = new Set(Array.from(svg.matchAll(/url\(#([^)]+)\)/g), ([, id]) => id));

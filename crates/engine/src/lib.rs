@@ -11,11 +11,13 @@ pub mod hosts;
 // Public for the fuzz targets (fuzz/): `links` and `declared_videos` without a network.
 pub mod html;
 pub mod limiter;
+pub mod listing;
 pub mod mega;
 pub mod naming;
 pub mod net;
 pub mod pac;
 pub mod planner;
+pub mod remote_zip;
 pub mod server;
 pub mod sites;
 #[doc(hidden)]
@@ -38,4 +40,5 @@ pub use net::{NetError, Route};
 pub use server::Server;
 pub use sites::Refusal;
 pub use tls::CertProblem;
+pub use tokio_util::sync::CancellationToken;
 pub use unlock::{ServiceFault, Unlocked, Unlocker};

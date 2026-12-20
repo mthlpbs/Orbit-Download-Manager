@@ -640,6 +640,9 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Brunei	Brunei
+#. text in a download's progress window
+#. the trailing ... means it is still going on: keep it
+	Buffering...	Buffering...
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Bulgaria	Bulgaria
@@ -889,6 +892,9 @@
 #. a download's status (state it is in, not a command)
 #. a download's status (state it is in, not a command): finished
 	Complete	Complete
+#. text in the download list (sizes, speeds, status)
+#. {size} = a file size such as "4.2 MB" (keep the braces as they are)
+	Complete · {size}	Complete · {size}
 #. text in the download list (sizes, speeds, status)
 #. category name: compressed archives (zip, rar, 7z)
 	Compressed	Compressed
@@ -1223,7 +1229,7 @@
 #. text in a dialog box
 #. {size} = a file size such as "4.2 MB" (keep the braces as they are)
 	Downloaded {size}	Downloaded {size}
-#. item in the Categories tree in the download list; value in a column's filter list in the download list; text in remote.rs
+#. item in the Categories tree in the download list; value in a column's filter list in the download list; text in the download list (sizes, speeds, status); text in remote.rs
 #. a download's status (state it is in, not a command)
 	Downloading	Downloading
 #. message or event log entry in the main window
@@ -1555,6 +1561,9 @@
 	First day of the week:	First day of the week:
 #. text in the Batch download window
 	First file:	First file:
+#. text in the Options window
+#. Options → Archives → Link grabber: max recursion depth when scanning folders
+	Folder depth:	Folder depth:
 #. text in categories.rs
 	Folder:	Folder:
 #. text in finish.rs
@@ -1640,6 +1649,8 @@
 	From:	From:
 #. checkbox in the Options window
 	ftp	ftp
+#. message or event log entry in the main window
+	FTP folder	FTP folder
 #. text in the Options window
 #. Options → Download panels → Button size: the button with its words ("Download video", the quality) where they fit (the default)
 	Full	Full
@@ -1691,9 +1702,13 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Gibraltar	Gibraltar
+#. message or event log entry in the main window
+	GitHub release	GitHub release
 #. text in a download's progress window
 #. a torrent's sharing, when Torrent settings keep it on
 	Goes on after the download finishes	Goes on after the download finishes
+#. message or event log entry in the main window
+	Google Drive folder	Google Drive folder
 #. text in errors.rs
 #. a download's error; {message} = Google Drive's own explanation, in the language Google chose (often: too many people downloaded the file lately)
 	Google Drive won't give this file now: {message} (signing in to Google in your browser often helps; otherwise, try again later)	Google Drive won't give this file now: {message} (signing in to Google in your browser often helps; otherwise, try again later)
@@ -1788,6 +1803,8 @@
 	http	http
 #. checkbox in the Options window
 	https	https
+#. message or event log entry in the main window
+	Hugging Face repository	Hugging Face repository
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Hungary	Hungary
@@ -1846,6 +1863,8 @@
 	Info hash	Info hash
 #. checkbox in helpers.rs
 	Info JSON (MKV only)	Info JSON (MKV only)
+#. text in a dialog box
+	Inspect this ZIP archive and select individual files to download	Inspect this ZIP archive and select individual files to download
 #. text in extracting archives (a download's log, the Archive password window)
 #. in the "7-Zip needed" window, under why
 	Install 7-Zip (free), then right-click the download and choose Extract.	Install 7-Zip (free), then right-click the download and choose Extract.
@@ -2712,6 +2731,10 @@
 #. text in extension.rs
 #. step 1 of turning on the Safari extension
 	Open Safari.	Open Safari.
+#. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+	Open the clicked download	Open the clicked download
+#. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+	Open the file context menu	Open the file context menu
 #. text in the Scheduler window
 	Open the following file when done	Open the following file when done
 #. checkbox in the Scheduler window
@@ -2737,6 +2760,8 @@
 	Opening...	Opening...
 #. text in helpers.rs
 	Optional	Optional
+#. text in the Options window
+	Optional file types for folder scans, e.g. mp4, pdf, zip (blank = all)	Optional file types for folder scans, e.g. mp4, pdf, zip (blank = all)
 #. text in a download's progress window
 #. tab title: what happens when the download finishes
 	Options on completion	Options on completion
@@ -2831,6 +2856,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Paraguay	Paraguay
+#. message or event log entry in the main window
+	partial ZIP	partial ZIP
 #. text in the Batch download window; text in a dialog box; label in the Options window; text in the Options window; text in a download's Properties window
 	Password	Password
 #. text in the Link grabber window; text in the Options window
@@ -2860,7 +2887,7 @@
 #. text in a download's Properties window
 #. tooltip of the greyed Move button in File Properties
 	Pause the download first	Pause the download first
-#. text in a download's progress window
+#. text in the download list (sizes, speeds, status); text in a download's progress window
 #. a download's status (state it is in, not a command): stopped for now
 	Paused	Paused
 #. text in a download's progress window
@@ -2877,6 +2904,9 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Philippines	Philippines
+#. button in a dialog box; text in a dialog box
+#. the trailing ... means it opens a window: keep it
+	Pick files...	Pick files...
 #. text in a download's progress window
 #. tab title: the parts the torrent is made of
 	Pieces	Pieces
@@ -2889,6 +2919,8 @@
 #. button in the Options window
 #. verb: plays the sound
 	Play	Play
+#. text in a download's progress window
+	Play this video while it downloads	Play this video while it downloads
 #. text in regional.rs; text in the Scheduler window
 #. after noon, after a time of day (12-hour clock). Its pair is "AM": write both the same way (this language's own short marks, or both kept as AM and PM)
 	PM	PM
@@ -2919,12 +2951,12 @@
 #. Options → General: shown inside the shortcut recorder box while waiting for the user to press a 2-key or 3-key shortcut (#558)
 #. the trailing ... means it is still going on: keep it
 	Press keys...	Press keys...
-#. button in a dialog box
+#. button in a dialog box; text in a download's progress window
 #. verb: open the part already downloaded
 	Preview	Preview
 #. text in a dialog box
 #. tooltip of the greyed Preview button in Download File Info
-	Preview isn't available yet	Preview isn't available yet
+	Preview is available for video files	Preview is available for video files
 #. text in the Download video window
 #. a private-window video's authentication failure: only cookies supplied by that private window may be used, even after restarting ODM
 	Private-window downloads do not use Cookies for video sites from Options. Open the page in a private window, sign in there, and use its Download video button again.	Private-window downloads do not use Cookies for video sites from Options. Open the page in a private window, sign in there, and use its Download video button again.
@@ -2996,6 +3028,9 @@
 #. text in the Add torrent window
 #. the trailing ... means it is still going on: keep it
 	Reading the torrent...	Reading the torrent...
+#. text in a dialog box
+#. the trailing ... means it is still going on: keep it
+	Reading ZIP contents...	Reading ZIP contents...
 #. message or event log entry in the main window
 #. the status strip while Tasks → Import reads a file; {file} is its name
 #. the trailing ... means it is still going on: keep it
@@ -3191,8 +3226,17 @@
 	Saved Proxies...	Saved Proxies...
 #. text in the settings
 	Saved proxy unavailable. Choose another proxy.	Saved proxy unavailable. Choose another proxy.
+#. button in a dialog box; text in a dialog box
+#. the trailing ... means it opens a window: keep it
+	Scan folder...	Scan folder...
+#. text in a dialog box
+	Scan this page as an HTTP folder (Index of) in Link grabber	Scan this page as an HTTP folder (Index of) in Link grabber
 #. text in the Options window
 	Scanner executable	Scanner executable
+#. message or event log entry in the main window
+#. {source} = how the download was added, e.g. "from the browser" (keep the braces as they are)
+#. the trailing ... means it is still going on: keep it
+	Scanning {source}...	Scanning {source}...
 #. tab in the Scheduler window
 #. noun: tab title; when the queue starts and stops
 	Schedule	Schedule
@@ -3206,7 +3250,7 @@
 	Second file:	Second file:
 #. text in the Download video window
 	Select a configuration file in yt-dlp settings.	Select a configuration file in yt-dlp settings.
-#. button in playlistdlg.rs; button in the Add torrent window; text in torrentfiles.rs
+#. text in a dialog box; button in playlistdlg.rs; button in the Add torrent window; text in torrentfiles.rs
 #. button in Download video for a playlist: tick every video
 	Select all	Select all
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
@@ -3215,11 +3259,9 @@
 	Select every download up to this one	Select every download up to this one
 #. text in the Download video window
 	Select Fetch formats to load the available qualities. The other options unlock after that.	Select Fetch formats to load the available qualities. The other options unlock after that.
-#. button in playlistdlg.rs; button in the Add torrent window
+#. text in a dialog box; button in playlistdlg.rs; button in the Add torrent window
 #. button in Download video for a playlist: untick every video
 	Select none	Select none
-#. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
-	Select or unselect one more download	Select or unselect one more download
 #. what a keyboard shortcut does in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Select or unselect the download with the dotted outline	Select or unselect the download with the dotted outline
 #. group box title in the Options window
@@ -3258,6 +3300,8 @@
 	Serbia	Serbia
 #. text in a dialog box; text in the Options window; text in a download's progress window
 	Server	Server
+#. message or event log entry in the main window
+	Server folder	Server folder
 #. text in the Options window; text in a download's Properties window
 	Server:	Server:
 #. text in the Options window
@@ -3538,6 +3582,9 @@
 	Start download at	Start download at
 #. checkbox in the Scheduler window
 	Start download on Orbit Download Manager startup	Start download on Orbit Download Manager startup
+#. text in a dialog box
+#. tooltip of the enabled Preview button for video files
+	Start downloading and play this video while it downloads	Start downloading and play this video while it downloads
 #. checkbox in the Options window
 	Start immediately while Download File Info is open	Start immediately while Download File Info is open
 #. text in the tray icon's menu
@@ -4295,6 +4342,9 @@
 	Type what to find, and tick at least one place to look	Type what to find, and tick at least one place to look
 #. text in a download's Properties window
 	Type:	Type:
+#. text in the Options window
+#. Options → Archives → Link grabber: optional extension filter for folder scans
+	Types:	Types:
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Türkiye	Türkiye
@@ -4525,6 +4575,8 @@
 #. Options → Remote → Pair a device: how long the code stays valid; {time} = minutes:seconds ("9:58")
 #. {time} = a time of day (keep the braces as they are)
 	Waiting for the device. The code works for {time}.	Waiting for the device. The code works for {time}.
+#. text in the download list (sizes, speeds, status)
+	Waiting in queue	Waiting in queue
 #. message or event log entry in the main window
 	Waiting: the download limit is reached (Scheduler)	Waiting: the download limit is reached (Scheduler)
 #. text in the Scheduler window
@@ -5077,10 +5129,16 @@ extension	Download	Download
 extension	Download audio	Download audio
 #. text in the browser extension
 #. command in the browser's right-click menu on selected text: download the links in the selection; keep the name Orbit Download Manager as it is
-extension	Download selected links with Orbit Download Manager	Download selected links with Orbit Download Manager
+extension	Download selected links via Orbit Download Manager	Download selected links via Orbit Download Manager
+#. text in the browser extension
+#. command in the browser's right-click menu on an image: download that image with Orbit Download Manager
+extension	Download this image	Download this image
 #. text in the browser extension
 #. button on a public MEGA share page that sends the share to Orbit Download Manager
 extension	Download via Orbit	Download via Orbit
+#. text in the browser extension
+#. command in the browser's right-click menu on a link, or on selected text that is or contains a URL; keep the name Orbit Download Manager as it is
+extension	Download via Orbit Download Manager	Download via Orbit Download Manager
 #. text in the browser extension
 #. the button over a video on a web page that downloads it; verb; short (it sits on the video)
 extension	Download video	Download video
@@ -5320,6 +5378,9 @@ extension	Wrong code.	Wrong code.
 #. expands the list of available download qualities
 #. {count} = a number (keep the braces as they are)
 extension	{count} more	{count} more
+#. key name or combination in the Help menu's windows (About, updates, shortcuts, Tell a friend)
+#. translate key names as the keyboard shows them (e.g. Strg for Ctrl)
+key	Alt+click	Alt+click
 #. key name or combination in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. translate key names as the keyboard shows them (e.g. Strg for Ctrl)
 key	Alt+Enter	Alt+Enter
@@ -5702,6 +5763,10 @@ menu	Font	Font
 #. menu command in the main window
 menu	Hide drop target	Hide drop target
 #. menu command in the main window
+#. View menu: hide the main toolbar so the download list covers its space
+#. & marks the keyboard shortcut letter: keep one & before a letter of the translation
+menu	Hide tool&bar	Hide tool&bar
+#. menu command in the main window
 #. View → Theme: black and white with strong edges, for low vision
 menu	High contrast	High contrast
 #. menu command in the main window
@@ -5744,6 +5809,8 @@ menu	Native	Native
 menu	No graphics card here has a driver for it	No graphics card here has a driver for it
 #. menu command in the main window
 menu	On Double click	On Double click
+#. menu command in the main window (menus, toolbar, Categories pane)
+menu	One	One
 #. menu command in the main window
 #. verb: opens the downloaded file
 #. what double-clicking a download does — verb: open the file
@@ -5778,6 +5845,8 @@ menu	OpenGL's first frame didn't show within 10 seconds	OpenGL's first frame did
 #. menu command in the main window
 #. View → Draw with: a greyed note; why ODM no longer draws with OpenGL: ODM crashed or was closed while starting with it
 menu	OpenGL's last start ended before its first frame	OpenGL's last start ended before its first frame
+#. menu command in the main window
+menu	Preview video	Preview video
 #. menu command in the main window
 #. what double-clicking a download does — noun: show its properties
 #. noun: opens the download's Properties window

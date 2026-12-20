@@ -254,7 +254,7 @@ palette! {
     marquee_border: "list.marquee.border", "The rubber band's edge" = rgb(0x33, 0x99, 0xff), rgb(0x33, 0x99, 0xff);
     // ---- scroll bars ----
     scroll_track: "scroll.track", "A scroll bar's track" = grey(0x17), grey(0xf0);
-    scroll_corner: "scroll.corner", "Where two scroll bars meet" = grey(0x38), grey(0xf0);
+    scroll_corner: "scroll.corner", "Where two scroll bars meet" = grey(0x17), grey(0xf0);
     scroll_thumb: "scroll.thumb", "A scroll bar's thumb and arrows" = grey(0x95), grey(0x85);
     scroll_thumb_hot: "scroll.thumb.hot", "The thumb or an arrow under the pointer" = grey(0xb0), grey(0x70);
     scroll_thumb_pressed: "scroll.thumb.pressed", "The thumb or an arrow pressed or dragged" = grey(0xc8), grey(0x5c);

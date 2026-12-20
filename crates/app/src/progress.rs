@@ -316,12 +316,17 @@ pub struct Progress {
     /// The bar and the segment map between figures.
     glide: Glide,
     animate: bool,
+    /// True while video preview buffering is active (waiting for playable head + tail bytes).
+    pub preview_buffering: bool,
+    /// Start this progress window minimized (used when starting video preview).
+    pub start_minimized: bool,
 }
 
 pub enum Action {
     None,
     Pause,
     Resume,
+    Preview,
     /// Stop the download and close the dialog.
     Cancel,
     /// Set this download's speed limit (bytes/s, None = off).
@@ -381,6 +386,8 @@ impl Progress {
                 let enabled = true;
                 enabled
             },
+            preview_buffering: false,
+            start_minimized: false,
         }
     }
 
@@ -536,6 +543,18 @@ impl Progress {
                 .inner;
             // Its menu opened from the keyboard, said to screen readers (#328).
             crate::chrome::tell_screen_readers(ui.ctx());
+            if self.start_minimized {
+                #[cfg(windows)]
+                if hwnd.is_some() {
+                    crate::dialogs::minimize(ui.ctx(), hwnd);
+                    self.start_minimized = false;
+                }
+                #[cfg(not(windows))]
+                {
+                    crate::dialogs::minimize(ui.ctx(), hwnd);
+                    self.start_minimized = false;
+                }
+            }
             if close {
                 return Action::Close;
             }
@@ -702,6 +721,14 @@ impl Progress {
         // The site sent its page instead of the file (#701): a button opens the link in the
         // browser, which gets past the page (its download then comes back to ODM).
         let web_page = item.got_web_page();
+        let show_preview = crate::model::is_previewable_video(&item.file_name)
+            && !web_page
+            && matches!(item.status, Status::Downloading | Status::Stopped);
+        let preview_label = if self.preview_buffering {
+            crate::i18n::mark("Buffering...")
+        } else {
+            crate::i18n::mark("Preview")
+        };
         // i18n: button in a download's progress window when the site sent a web page (a waiting page, a captcha) instead of the file: opens the download's link in the web browser
         let open_label = crate::i18n::mark("Open in browser");
         // The row as wide as its labels in this language need (#192), each laid out for the
@@ -718,13 +745,42 @@ impl Progress {
         ];
         if web_page {
             row.insert(1, (open_label, 144.0, 144.0));
+        } else if show_preview {
+            row.insert(
+                1,
+                (
+                    winui::widest_label(&p, &["Preview", "Buffering..."]),
+                    144.0,
+                    96.0,
+                ),
+            );
         }
         let placed = winui::button_row(&p, &row, 8.0, 18.0, 200.0);
-        let (details_at, open_at, pause_at, cancel_at) = match placed[..] {
-            [details, open, pause, cancel] => (details, Some(open), pause, cancel),
-            [details, pause, cancel] => (details, None, pause, cancel),
+        let (details_at, open_at, preview_at, pause_at, cancel_at) = match placed[..] {
+            [details, mid, pause, cancel] if web_page => (details, Some(mid), None, pause, cancel),
+            [details, mid, pause, cancel] => (details, None, Some(mid), pause, cancel),
+            [details, pause, cancel] => (details, None, None, pause, cancel),
             _ => unreachable!("three or four buttons"),
         };
+        if let Some(prev_at) = preview_at
+            && winui::button(
+                ui,
+                r(lower, prev_at.0, 204.0, prev_at.1, 25.0),
+                preview_label,
+                if self.preview_buffering {
+                    ButtonKind::Disabled
+                } else {
+                    ButtonKind::Normal
+                },
+                false,
+                None,
+            )
+            .on_hover_text(crate::i18n::t("Play this video while it downloads"))
+            .clicked()
+            && !self.preview_buffering
+        {
+            action = Action::Preview;
+        }
         if let Some(open_at) = open_at
             && winui::button(
                 ui,

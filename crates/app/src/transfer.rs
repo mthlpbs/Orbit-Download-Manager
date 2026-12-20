@@ -135,6 +135,14 @@ pub struct Imported {
     /// Sent by a web page (Click'n'Load): Link grabber doesn't look it up; nothing is fetched
     /// for it before the user adds it to the queue.
     pub from_page: bool,
+    /// Relative folder/file path preserved from folder listings (e.g. "sub/file.bin").
+    pub relative_path: Option<String>,
+    /// Optional checksum reported by the listing API (e.g. "sha256:...").
+    pub checksum: Option<String>,
+    /// File size already known from a listing API (avoids needless HEAD probes).
+    pub size: Option<u64>,
+    /// Explicit default tick state from a listing source (None = default true unless known).
+    pub default_checked: Option<bool>,
 }
 
 /// One address per line.

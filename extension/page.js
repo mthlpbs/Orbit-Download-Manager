@@ -194,12 +194,69 @@
       if (type && !(noTorrents && /^torrent$/i.test(type)) && patterns.some((p) => p.test(type))) hold(e, a, a.href);
     }
   };
+  // Passive selection scanner: updates the browser context menu item "Download selected links
+  // via Orbit Download Manager" so it appears ONLY when selected text contains downloadable links
+  // or URLs. Never prevents or stops contextmenu events.
+  const TEXT_URL_RE = /(?:https?|ftps?|ftpes):\/\/[^\s<>"'[\](){};,]+/i;
+  const LINK_SCHEME_RE = /^(?:https?|ftps?|ftpes):\/\//i;
+  const selectionHasDownloadableLinks = () => {
+    const sel = globalThis.getSelection?.();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    const text = sel.toString();
+    if (text && TEXT_URL_RE.test(text)) return true;
+    const mega = globalThis.__orbitMega;
+    if (text && mega?.textPattern && new RegExp(mega.textPattern, "i").test(text)) return true;
+    try {
+      const range = sel.getRangeAt(0);
+      const root = range.commonAncestorContainer;
+      const scope = root instanceof Element ? root : root?.parentElement;
+      if (scope) {
+        if (scope.closest?.("a[href]") && LINK_SCHEME_RE.test(scope.closest("a[href]").href)) {
+          return true;
+        }
+        const anchors = scope.querySelectorAll("a[href]");
+        for (let i = 0; i < anchors.length && i < 250; i++) {
+          const a = anchors[i];
+          if (sel.containsNode(a, true) && LINK_SCHEME_RE.test(a.href)) return true;
+        }
+      }
+    } catch {
+      // Ignore transient DOM range errors while selection changes.
+    }
+    return false;
+  };
+  let lastSelectionHasLinks = null;
+  let selectionTimer = null;
+  const syncSelectionMenu = (force = false) => {
+    if (SAFARI) return;
+    const hasLinks = selectionHasDownloadableLinks();
+    if (!force && hasLinks === lastSelectionHasLinks) return;
+    lastSelectionHasLinks = hasLinks;
+    tell({ type: "selection-links", hasLinks });
+  };
+  const scheduleSelectionSync = () => {
+    clearTimeout(selectionTimer);
+    selectionTimer = setTimeout(() => syncSelectionMenu(false), 60);
+  };
+  const onContextMenu = () => {
+    clearTimeout(selectionTimer);
+    syncSelectionMenu(true);
+  };
+
   addEventListener("pointerdown", press, true);
   addEventListener("click", note, true);
   addEventListener("auxclick", note, true);
   // After the page's own listeners on the link and its document: a click bubbles to the window
   // last.
   addEventListener("click", follow, false);
+  if (!SAFARI) {
+    if (typeof document !== "undefined") {
+      document.addEventListener("selectionchange", scheduleSelectionSync, { passive: true });
+    }
+    addEventListener("mouseup", scheduleSelectionSync, { capture: true, passive: true });
+    addEventListener("keyup", scheduleSelectionSync, { capture: true, passive: true });
+    addEventListener("contextmenu", onContextMenu, { capture: true, passive: true });
+  }
   globalThis.__odmPage = {
     alive: () => Boolean(ext.runtime?.id),
     stop: () => {
@@ -207,6 +264,15 @@
       removeEventListener("click", note, true);
       removeEventListener("auxclick", note, true);
       removeEventListener("click", follow, false);
+      if (!SAFARI) {
+        if (typeof document !== "undefined") {
+          document.removeEventListener("selectionchange", scheduleSelectionSync);
+        }
+        removeEventListener("mouseup", scheduleSelectionSync, true);
+        removeEventListener("keyup", scheduleSelectionSync, true);
+        removeEventListener("contextmenu", onContextMenu, true);
+      }
+      clearTimeout(selectionTimer);
       ext.storage.onChanged.removeListener(onStorage);
       ext.runtime.onMessage?.removeListener(showRefreshFeedback);
       clearTimeout(feedbackTimer);

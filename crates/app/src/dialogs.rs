@@ -1296,11 +1296,29 @@ pub struct FileInfo {
     /// Set on the Save dialog's thread with its answer: whether it replaces a file
     /// (`winui::replaces_picked`).
     picked_replaces: Arc<std::sync::atomic::AtomicBool>,
+    /// Remote ZIP inspection state (when the user clicks "Pick files..." on a `.zip`).
+    zip_state: ZipPickState,
+    /// When the user clicked "Pick files...", cancel any running early download once.
+    pub zip_cancel_early: bool,
+    /// When the probed URL is a web page / HTTP "Index of" directory listing, user clicked "Scan folder...".
+    pub scan_server_folder: bool,
+}
+
+enum ZipPickState {
+    Idle,
+    Loading(Arc<Mutex<Option<Result<odm_engine::remote_zip::RemoteZipListing, String>>>>),
+    Failed(String),
+    Ready {
+        listing: odm_engine::remote_zip::RemoteZipListing,
+        selected: Vec<bool>,
+        filter: String,
+    },
 }
 
 pub enum Start {
     Now,
     Later,
+    Preview,
 }
 
 impl FileInfo {
@@ -1402,7 +1420,80 @@ impl FileInfo {
             direct,
             replace: None,
             picked_replaces: Default::default(),
+            zip_state: ZipPickState::Idle,
+            zip_cancel_early: false,
+            scan_server_folder: false,
         }
+    }
+
+    /// True if the target looks like a `.zip` file whose contents can be inspected remotely.
+    pub fn is_zip_target(&self) -> bool {
+        let lower_name = self.save_as.to_ascii_lowercase();
+        let lower_path = self.url.path().to_ascii_lowercase();
+        lower_name.ends_with(".zip") || lower_path.ends_with(".zip")
+    }
+
+    /// If the user picked a strict subset of files inside a remote `.zip`, returns the resolved
+    /// URL and selected entries so the caller runs a partial ZIP download instead of the full file.
+    pub fn take_zip_selection(
+        &mut self,
+    ) -> Option<(Url, Vec<odm_engine::remote_zip::RemoteZipEntry>)> {
+        let ZipPickState::Ready {
+            listing, selected, ..
+        } = &self.zip_state
+        else {
+            return None;
+        };
+        let file_count = listing.entries.iter().filter(|e| !e.is_dir).count();
+        let chosen: Vec<_> = listing
+            .entries
+            .iter()
+            .zip(selected.iter())
+            .filter(|(e, on)| **on && !e.is_dir)
+            .map(|(e, _)| e.clone())
+            .collect();
+        if chosen.is_empty() || chosen.len() == file_count {
+            return None;
+        }
+        Some((listing.final_url.clone(), chosen))
+    }
+
+    /// Whether a partial ZIP selection is currently active with zero files chosen.
+    fn zip_selection_empty(&self) -> bool {
+        matches!(
+            &self.zip_state,
+            ZipPickState::Ready { listing, selected, .. }
+                if !listing.entries.iter().zip(selected.iter()).any(|(e, on)| *on && !e.is_dir)
+        )
+    }
+
+    fn start_zip_inspect(&mut self, ctx: &egui::Context) {
+        let slot: Arc<Mutex<Option<Result<odm_engine::remote_zip::RemoteZipListing, String>>>> =
+            Arc::new(Mutex::new(None));
+        let slot_bg = slot.clone();
+        let url = self
+            .info
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|pi| pi.final_url.clone())
+            .unwrap_or_else(|| self.url.clone());
+        let headers = self.request.headers.clone();
+        let opts = self.request.opts.clone();
+        let ctx_bg = ctx.clone();
+        self.zip_state = ZipPickState::Loading(slot);
+        self.zip_cancel_early = true;
+        self.rt.spawn(async move {
+            let res = odm_engine::remote_zip::inspect(
+                &url,
+                &headers,
+                &opts,
+                odm_engine::CancellationToken::new(),
+            )
+            .await
+            .map_err(|e| e.to_string());
+            *slot_bg.lock().unwrap() = Some(res);
+            ctx_bg.request_repaint();
+        });
     }
 
     /// Look the address up again as it will now be downloaded: through the debrid account
@@ -1722,10 +1813,33 @@ impl FileInfo {
         self.place.follow(&mut self.save_as);
         self.follow_route(ctx);
         // The "Download through" line (#44) takes a row of its own while an account takes the
+        // Poll background remote ZIP inspection result.
+        let zip_res = match &self.zip_state {
+            ZipPickState::Loading(slot) => slot.lock().unwrap().take(),
+            _ => None,
+        };
+        if let Some(res) = zip_res {
+            self.zip_state = match res {
+                Ok(listing) => {
+                    let selected = listing.entries.iter().map(|e| !e.is_dir).collect();
+                    ZipPickState::Ready {
+                        listing,
+                        selected,
+                        filter: String::new(),
+                    }
+                }
+                Err(e) => ZipPickState::Failed(e),
+            };
+        }
         // address: the window grows by it.
         let dy = if self.through.is_some() { 26.0 } else { 0.0 };
+        let zip_extra = match &self.zip_state {
+            ZipPickState::Idle => 0.0,
+            ZipPickState::Loading(_) | ZipPickState::Failed(_) => 34.0,
+            ZipPickState::Ready { .. } => 210.0,
+        };
         use odm_ipc::FileRoute;
-        let extra = 32.0;
+        let extra = 32.0 + zip_extra;
         // Preview has 92 px for its label in this language (#192), from 8 px after the group box
         // (it ends at 462) to the window's edge (562): where it needs more, the window grows by it
         // and the right column (icon, size, Preview) widens, its centre moving by half of it.
@@ -1737,6 +1851,7 @@ impl FileInfo {
         );
         let wide = (preview_w - 92.0).max(0.0);
         let cx = (wide / 2.0).floor();
+        let is_zip = self.is_zip_target();
         window(
             ctx,
             "file-info",
@@ -2168,7 +2283,7 @@ impl FileInfo {
                 };
                 let later = winui::button(
                     ui,
-                    r(o, later_at.0, 209.0 + dy, later_at.1, 26.0),
+                    r(o, later_at.0, 209.0 + dy + zip_extra, later_at.1, 26.0),
                     "Download Later",
                     later_kind,
                     false,
@@ -2177,16 +2292,20 @@ impl FileInfo {
                 let later = winui::why_disabled(later, blocked.is_some(), blocked.unwrap_or(""));
                 let start = winui::button(
                     ui,
-                    r(o, start_at.0, 209.0 + dy, start_at.1, 26.0),
+                    r(o, start_at.0, 209.0 + dy + zip_extra, start_at.1, 26.0),
                     "Start Download",
-                    start_kind,
+                    if self.zip_selection_empty() {
+                        ButtonKind::Disabled
+                    } else {
+                        start_kind
+                    },
                     true,
                     Some(0),
                 );
                 let start = winui::why_disabled(start, blocked.is_some(), blocked.unwrap_or(""));
                 let cancel = winui::button(
                     ui,
-                    r(o, cancel_at.0, 209.0 + dy, cancel_at.1, 26.0),
+                    r(o, cancel_at.0, 209.0 + dy + zip_extra, cancel_at.1, 26.0),
                     "Cancel",
                     ButtonKind::Normal,
                     false,
@@ -2230,21 +2349,247 @@ impl FileInfo {
                 }
                 // As wide as its label in this language (#192), around the column's centre, from
                 // 8 px after the group box (it ends at 462) to the window's edge.
+                let is_video = crate::model::is_previewable_video(&self.save_as);
+                let can_preview = is_video && blocked.is_none();
                 let (px, pw) =
                     winui::button_around(&p, "Preview", 480.0 + cx, 73.0, 470.0, 562.0 + wide);
-                winui::button(
+                let preview_btn = winui::button(
                     ui,
                     r(o, px, 128.0, pw, 21.0),
                     // i18n: verb: open the part already downloaded
                     "Preview",
-                    ButtonKind::Disabled,
+                    if can_preview {
+                        ButtonKind::Normal
+                    } else {
+                        ButtonKind::Disabled
+                    },
                     false,
                     None,
                 )
-                .on_hover_text(crate::i18n::t(
-                    // i18n: tooltip of the greyed Preview button in Download File Info
-                    "Preview isn't available yet",
-                ));
+                .on_hover_text(if is_video {
+                    crate::i18n::t(
+                        // i18n: tooltip of the enabled Preview button for video files
+                        "Start downloading and play this video while it downloads",
+                    )
+                } else {
+                    crate::i18n::t(
+                        // i18n: tooltip of the greyed Preview button in Download File Info
+                        "Preview is available for video files",
+                    )
+                });
+                let preview_clicked = can_preview && preview_btn.clicked();
+
+                // "Pick files..." button for remote `.zip` files, or "Scan folder..." for directory pages.
+                let is_web_dir = self
+                    .info
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .is_some_and(|pi| pi.web_page);
+                if is_zip {
+                    let busy = matches!(self.zip_state, ZipPickState::Loading(_));
+                    let (zx, zw) = winui::button_around(
+                        &p,
+                        "Pick files...",
+                        480.0 + cx,
+                        82.0,
+                        470.0,
+                        562.0 + wide,
+                    );
+                    if winui::button(
+                        ui,
+                        r(o, zx, 155.0, zw, 22.0),
+                        crate::i18n::mark("Pick files..."),
+                        if busy || blocked.is_some() {
+                            ButtonKind::Disabled
+                        } else {
+                            ButtonKind::Normal
+                        },
+                        false,
+                        None,
+                    )
+                    .on_hover_text(crate::i18n::t(
+                        "Inspect this ZIP archive and select individual files to download",
+                    ))
+                    .clicked()
+                    {
+                        self.start_zip_inspect(ui.ctx());
+                    }
+                } else if is_web_dir {
+                    let (sx, sw) = winui::button_around(
+                        &p,
+                        "Scan folder...",
+                        480.0 + cx,
+                        84.0,
+                        470.0,
+                        562.0 + wide,
+                    );
+                    if winui::button(
+                        ui,
+                        r(o, sx, 155.0, sw, 22.0),
+                        crate::i18n::mark("Scan folder..."),
+                        ButtonKind::Normal,
+                        false,
+                        None,
+                    )
+                    .on_hover_text(crate::i18n::t(
+                        "Scan this page as an HTTP folder (Index of) in Link grabber",
+                    ))
+                    .clicked()
+                    {
+                        self.scan_server_folder = true;
+                    }
+                }
+
+                // Embedded remote ZIP file picker panel.
+                let panel_top = 198.0 + dy + 8.0;
+                match &mut self.zip_state {
+                    ZipPickState::Idle => {}
+                    ZipPickState::Loading(_) => {
+                        winui::text(
+                            &p,
+                            o.x + 16.0,
+                            o.y + panel_top + 14.0,
+                            crate::i18n::t("Reading ZIP contents..."),
+                            winui::TEXT(),
+                        );
+                    }
+                    ZipPickState::Failed(err) => {
+                        winui::fit(
+                            ui,
+                            &p,
+                            o.x + 16.0,
+                            o.y + panel_top + 14.0,
+                            err,
+                            winui::ERROR(),
+                            o.x + 556.0 + wide,
+                            "zip-pick-err",
+                        );
+                    }
+                    ZipPickState::Ready {
+                        listing,
+                        selected,
+                        filter,
+                    } => {
+                        let panel_rect = r(o, 12.0, panel_top, 546.0 + wide, 196.0);
+                        p.rect_filled(panel_rect, 4.0, winui::FIELD());
+                        p.rect_stroke(
+                            panel_rect,
+                            4.0,
+                            egui::Stroke::new(1.0, winui::FIELD_EDGE()),
+                            egui::StrokeKind::Inside,
+                        );
+                        // Filter + Select All / Select None toolbar.
+                        let filter_rc = r(o, 18.0, panel_top + 6.0, 260.0, 21.0);
+                        winui::edit(ui, filter_rc, filter, true, false);
+                        if winui::button(
+                            ui,
+                            r(o, 286.0, panel_top + 6.0, 82.0, 21.0),
+                            crate::i18n::mark("Select all"),
+                            ButtonKind::Normal,
+                            false,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            let q = filter.to_ascii_lowercase();
+                            for (e, on) in listing.entries.iter().zip(selected.iter_mut()) {
+                                if !e.is_dir
+                                    && !e.encrypted
+                                    && (q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
+                                {
+                                    *on = true;
+                                }
+                            }
+                        }
+                        if winui::button(
+                            ui,
+                            r(o, 374.0, panel_top + 6.0, 92.0, 21.0),
+                            crate::i18n::mark("Select none"),
+                            ButtonKind::Normal,
+                            false,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            for on in selected.iter_mut() {
+                                *on = false;
+                            }
+                        }
+                        // Scrollable entries table.
+                        let q = filter.to_ascii_lowercase();
+                        let list_rc = r(o, 18.0, panel_top + 32.0, 534.0 + wide, 138.0);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(list_rc), |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("zip-picker-scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    for (idx, entry) in listing.entries.iter().enumerate() {
+                                        if entry.is_dir {
+                                            continue;
+                                        }
+                                        if !q.is_empty()
+                                            && !entry.name.to_ascii_lowercase().contains(&q)
+                                        {
+                                            continue;
+                                        }
+                                        ui.horizontal(|ui| {
+                                            let enabled =
+                                                !entry.encrypted && matches!(entry.method, 0 | 8);
+                                            let mut checked = selected[idx];
+                                            if ui
+                                                .add_enabled(
+                                                    enabled,
+                                                    egui::Checkbox::new(&mut checked, &entry.name),
+                                                )
+                                                .changed()
+                                            {
+                                                selected[idx] = checked;
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(model::size_list(
+                                                        entry.uncompressed_size,
+                                                    ));
+                                                    ui.add_space(10.0);
+                                                    ui.colored_label(
+                                                        crate::theme::colors().muted,
+                                                        model::size_list(entry.compressed_size),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    }
+                                });
+                        });
+                        // Footer summary.
+                        let (sel_n, total_n, sel_comp, sel_raw) = listing
+                            .entries
+                            .iter()
+                            .zip(selected.iter())
+                            .filter(|(e, _)| !e.is_dir)
+                            .fold((0usize, 0usize, 0u64, 0u64), |(sn, tn, sc, sr), (e, on)| {
+                                (
+                                    sn + usize::from(*on),
+                                    tn + 1,
+                                    sc + if *on { e.compressed_size } else { 0 },
+                                    sr + if *on { e.uncompressed_size } else { 0 },
+                                )
+                            });
+                        let summary = format!(
+                            "{sel_n} of {total_n} files selected ({} packed / {} uncompressed)",
+                            model::size_list(sel_comp),
+                            model::size_list(sel_raw),
+                        );
+                        winui::text(
+                            &p,
+                            o.x + 20.0,
+                            o.y + panel_top + 188.0,
+                            &summary,
+                            winui::TEXT(),
+                        );
+                    }
+                }
 
                 // The categories in a list window of their own (the shared drop list: keys,
                 // Escape, never cut off by this short window).
@@ -2271,8 +2616,14 @@ impl FileInfo {
                     Outcome::Closed
                 } else if blocked.is_some() {
                     Outcome::Open
+                } else if preview_clicked {
+                    Outcome::Done(Start::Preview)
                 } else if start.clicked() || key(egui::Key::Enter) {
-                    Outcome::Done(Start::Now)
+                    if self.zip_selection_empty() {
+                        Outcome::Open
+                    } else {
+                        Outcome::Done(Start::Now)
+                    }
                 } else if later.clicked() {
                     Outcome::Done(Start::Later)
                 } else {

@@ -253,6 +253,8 @@ pub struct Grabber {
     current: usize,
     /// One of that box's text boxes had the keys (last frame).
     editing: bool,
+    /// Optional status/limit notice banner (e.g., Google Drive 50-item cap, GitHub rate limit).
+    pub notice: Option<String>,
     /// Each package's place in `packages`, by its origin's key: a long list's links found theirs
     /// by going over every package (#1063).
     origins: std::collections::HashMap<Origin, usize>,
@@ -278,6 +280,7 @@ impl Grabber {
             delete_default,
             current: 0,
             editing: false,
+            notice: None,
             origins: Default::default(),
             categories: crate::model::categories_changed(),
         }
@@ -320,15 +323,33 @@ impl Grabber {
             {
                 self.packages[pkg].password = pw.to_owned();
             }
+            let initial_size = d.size;
+            let initial_state = if initial_size.is_some() || d.checksum.is_some() {
+                LinkState::Online
+            } else {
+                LinkState::Unchecked
+            };
+            let initial_on = d.default_checked.unwrap_or(!known);
+            let display_name = d
+                .relative_path
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+                .map(|p| {
+                    p.rsplit('/')
+                        .next()
+                        .map(odm_engine::naming::sanitize)
+                        .unwrap_or_else(|| name.clone())
+                })
+                .unwrap_or_else(|| name.clone());
             self.links.push(Link {
                 found: d,
                 url,
                 pkg,
-                category: category_of(magnet, &name),
-                name,
-                size: None,
-                state: LinkState::Unchecked,
-                on: !known,
+                category: category_of(magnet, &display_name),
+                name: display_name,
+                size: initial_size,
+                state: initial_state,
+                on: initial_on,
                 known,
                 magnet,
                 check: None,
@@ -737,11 +758,22 @@ impl Grabber {
             let from = crate::i18n::t("Pasted").to_owned();
             self.add(found, from, |_| false);
         }
-        let line = crate::i18n::fmt(
-            // i18n: Link grabber: {source} is where the links came from ("Links from the browser", a file's name, "Pasted")
-            crate::i18n::t("Source: {source}"),
-            &[("source", &self.source)],
-        );
+        let line = if let Some(notice) = self.notice.as_deref() {
+            format!(
+                "{} — {notice}",
+                crate::i18n::fmt(
+                    // i18n: Link grabber: {source} is where the links came from ("Links from the browser", a file's name, "Pasted")
+                    crate::i18n::t("Source: {source}"),
+                    &[("source", &self.source)],
+                )
+            )
+        } else {
+            crate::i18n::fmt(
+                // i18n: Link grabber: {source} is where the links came from ("Links from the browser", a file's name, "Pasted")
+                crate::i18n::t("Source: {source}"),
+                &[("source", &self.source)],
+            )
+        };
         winui::fit(
             ui,
             &p,

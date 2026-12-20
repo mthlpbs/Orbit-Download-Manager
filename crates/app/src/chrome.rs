@@ -257,17 +257,10 @@ pub fn menu_bar(ui: &mut Ui, o: Pos2, width: f32, open: Option<usize>) -> Option
             let hot = Rect::from_min_max(rc.min + vec2(0.0, 1.0), rc.max - vec2(0.0, 1.0));
             p.rect_filled(hot, 0.0, MENUBAR_HOT());
         }
-        // The title without its "&", its access letter underlined (each language marks its
-        // own: French Tâches and Téléchargements both had T).
-        let (shown, letter) = plain(label);
-        let drawn = text_font(&p, winui::segoe(), o.x + tx, o.y + 13.0, &shown, TEXT());
-        // Dark mode always underlines mnemonics (1 px under the letter's advance); light mode
-        // follows the Windows rule: once the keyboard is in use (`cues`).
-        if cues(ui.ctx()) {
-            let (x0, x1) =
-                winui::char_span(&p, &winui::segoe(), &shown, letter.unwrap_or(0), drawn);
-            fill(&p, x0, o.y + 15.0, x1, o.y + 15.0, TEXT());
-        }
+        // The title without its "&"; top menu tabs stay clean without underlined first letters
+        // while Alt+<letter> shortcuts remain active and submenu items keep their underlines.
+        let (shown, _letter) = plain(label);
+        text_font(&p, winui::segoe(), o.x + tx, o.y + 13.0, &shown, TEXT());
         // A screen reader or UI Automation opens a title's menu with Expand (or Click) and
         // shuts it with Collapse.
         let (expand, collapse) = ui.input(|x| {
@@ -624,6 +617,26 @@ pub fn tell_screen_readers(ctx: &egui::Context) {
         .filter(|f| ctx.has_accesskit_node(*f))
         .unwrap_or_else(egui::accesskit_root_id);
     ctx.accesskit_node_builder(focus, |n| n.set_active_descendant(item.accesskit_id()));
+}
+
+/// Clear any cached open-state for popup `id` (called when a menu closes or switches externally).
+pub fn reset_popup(ctx: &egui::Context, id: &str) {
+    let sub_key = egui::Id::unique(("popup-sub", id));
+    ctx.data_mut(|d| {
+        d.remove::<usize>(sub_key);
+        d.remove::<(Option<usize>, Option<usize>)>(sub_key.with("kb"));
+        d.remove::<(u64, f64, MenuFocus)>(sub_key.with("shown"));
+    });
+}
+
+/// Discard any keyboard events captured for the popup menu in this viewport on this pass
+/// (used when `Alt+<letter>` opens or switches a menu bar menu so the same letter doesn't
+/// immediately trigger a menu item inside it).
+pub fn clear_pending_menu_keys(ctx: &egui::Context) {
+    let viewport = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        d.remove::<Vec<egui::Event>>(menu_input_key(viewport));
+    });
 }
 
 /// Open a menu from the keyboard: its first item is highlighted.
@@ -1023,6 +1036,8 @@ pub fn popup<C: Clone>(
             ctx.data_mut(|d| {
                 d.remove::<usize>(sub_key);
                 d.remove::<(Option<usize>, Option<usize>)>(sub_key.with("kb"));
+                d.remove::<(u64, u64, MenuFocus)>(sub_key.with("shown"));
+                d.remove::<(u64, f64, MenuFocus)>(sub_key.with("shown"));
             });
             give_back(ctx);
             return r;
@@ -1067,6 +1082,7 @@ pub fn popup<C: Clone>(
         ctx.data_mut(|d| {
             d.remove::<usize>(sub_key);
             d.remove::<(Option<usize>, Option<usize>)>(sub_key.with("kb"));
+            d.remove::<(u64, f64, MenuFocus)>(sub_key.with("shown"));
         });
         give_back(ctx);
         return PopupResult::Chosen(c);
@@ -1082,24 +1098,18 @@ pub fn popup<C: Clone>(
         || ctx.data(|d| d.get_temp::<bool>(window_focus).unwrap_or(false));
     // Away from our windows, the system may say who has it now: another program (#859).
     let elsewhere = !focused && another_program_in_front();
-    // (first pass, last pass, the focus): focus is only *lost* if it was had, and then at once
-    // when another program has it, else when no window of ours gets it back within FOCUS_GRACE
-    // (#250).
+    // Do NOT reset `first` when `ctx.cumulative_pass_nr()` jumps by >1: secondary viewports
+    // (the menu's own popup window, progress dialogs, etc.) increment the global pass counter
+    // between main-window frames, which previously tricked `popup()` into ignoring outside clicks.
     let now = ctx.input(|i| i.time);
     let (first, verdict) = ctx.data_mut(|d| {
-        let (first, last, seen) = d.get_temp::<(u64, u64, MenuFocus)>(shown).unwrap_or((
-            pass,
-            pass,
-            MenuFocus::default(),
-        ));
-        let (first, mut seen) = if last + 1 < pass {
-            (pass, MenuFocus::default())
-        } else {
-            (first, seen)
-        };
+        let (first_pass, mut seen) = d
+            .get_temp::<(u64, f64, MenuFocus)>(shown)
+            .map(|(fp, _last_t, s)| (fp, s))
+            .unwrap_or((pass, MenuFocus::default()));
         let verdict = seen.pass(focused, elsewhere, now);
-        d.insert_temp(shown, (first, pass, seen));
-        (first == pass, verdict)
+        d.insert_temp(shown, (first_pass, now, seen));
+        (first_pass == pass, verdict)
     });
     if let FocusVerdict::Away { wait } = verdict {
         // No event may come to look again (the pointer resting on the menu).
@@ -1118,6 +1128,7 @@ pub fn popup<C: Clone>(
         ctx.data_mut(|d| {
             d.remove::<usize>(sub_key);
             d.remove::<(Option<usize>, Option<usize>)>(sub_key.with("kb"));
+            d.remove::<(u64, f64, MenuFocus)>(shown);
             if let Some(at) = press {
                 d.insert_temp(dismissed, at);
             }
@@ -3746,5 +3757,46 @@ mod orbit_menu_placement_tests {
             fit_menu(pos2(1900.0, 300.0), size, None, area),
             pos2(1620.0, 300.0)
         );
+    }
+
+    #[test]
+    fn popup_dismisses_on_outside_click_after_secondary_viewport_passes() {
+        let ctx = egui::Context::default();
+        let entries = vec![MenuEntry::Item("One", 1usize, true, false)];
+        let at = pos2(10.0, 20.0);
+
+        let run_frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            ctx.begin_pass(raw);
+            let res = popup(
+                &ctx,
+                MenuKind::Bar,
+                "menu-dismiss-test",
+                at,
+                &entries,
+                &|_| None,
+            );
+            let _ = ctx.end_pass();
+            res
+        };
+
+        // Frame 1: opens popup.
+        assert!(matches!(run_frame(vec![]), PopupResult::Open));
+        // Simulate 3 secondary viewport passes advancing global cumulative_pass_nr.
+        for _ in 0..3 {
+            ctx.begin_pass(egui::RawInput::default());
+            let _ = ctx.end_pass();
+        }
+        // Frame 2: outside click should dismiss immediately (not reset first = true).
+        let click = egui::Event::PointerButton {
+            pos: pos2(400.0, 400.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(matches!(run_frame(vec![click]), PopupResult::Dismissed));
     }
 }
