@@ -38,11 +38,12 @@ The installer registers browser integration and optional torrent associations. T
 archive keeps settings beside the application in its `data` folder. Orbit uses its own
 installation identity, executables and data directory, separate from Mister Download Manager.
 
-Browser extensions are included in the installer and published as Chromium ZIP and Firefox XPI
-release assets. Load the Chromium extension unpacked from its extracted folder. Firefox's
-unsigned XPI can be loaded temporarily through `about:debugging`; permanent installation in
-standard Firefox requires a separately signed Orbit add-on. Orbit has no browser store listing
-yet. See [browser integration](docs/browser-integration.md).
+Browser extensions are included in the installer and published as Chromium ZIP, Chromium CRX
+and Firefox XPI release assets. Load the Chromium extension unpacked from its extracted folder,
+or install the CRX where the browser allows it. Firefox's unsigned XPI can be loaded temporarily
+through `about:debugging`; permanent installation in standard Firefox requires a separately
+signed Orbit add-on. Orbit has no browser store listing yet. See
+[browser integration](docs/browser-integration.md).
 
 ## MEGA downloads
 

@@ -10,6 +10,7 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 ### Browser extension
 
 - Right-click a link, a selected URL, or selected hypertext that contains a URL for **Download via Orbit Download Manager**. Right-click an image for **Download this image**.
+- Release downloads include the Chromium CRX package beside the ZIP and Firefox XPI.
 
 ## [26.11.19] — 2026-11-19
 

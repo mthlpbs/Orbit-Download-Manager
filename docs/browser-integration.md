@@ -26,7 +26,7 @@ Install Orbit’s extension from the [latest release](https://github.com/mthlpbs
 
 Install Orbit’s extension from the [latest release](https://github.com/mthlpbs/Orbit-Download-Manager/releases/latest). Orbit has no browser store listing yet.
 
-To load it by hand instead (a browser that can't use the store, or a build of your own): its files are in the `extension` folder where ODM is installed: `%LOCALAPPDATA%\Programs\Orbit Download Manager\extension` if you installed it for yourself, or `Program Files\Orbit Download Manager\extension` if you installed it for everyone. Every release also has them as their own download, `...-extension-chromium.zip` (unzip it first).
+To load it by hand instead (a browser that can't use the store, or a build of your own): its files are in the `extension` folder where ODM is installed: `%LOCALAPPDATA%\Programs\Orbit Download Manager\extension` if you installed it for yourself, or `Program Files\Orbit Download Manager\extension` if you installed it for everyone. Every release also has them as their own download, `...-extension-chromium.zip` (unzip it first) and `...-extension-chromium.crx`.
 
 1. Open the extensions page: `chrome://extensions`, `edge://extensions` or `brave://extensions`.
 2. Turn on **Developer mode**.

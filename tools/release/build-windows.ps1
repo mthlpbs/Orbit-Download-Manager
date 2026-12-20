@@ -44,6 +44,7 @@ if ($LASTEXITCODE) { throw "extension validation failed" }
 $version = (Get-Content -LiteralPath (Join-Path $root "VERSION") -Raw).Trim()
 $dist = Join-Path $root "target\dist"
 Copy-Item -LiteralPath (Join-Path $root "target\extension\odm-chromium.zip") -Destination (Join-Path $dist "OrbitDownloadManager-$version-extension-chromium.zip")
+Copy-Item -LiteralPath (Join-Path $root "target\extension\odm-chromium.crx") -Destination (Join-Path $dist "OrbitDownloadManager-$version-extension-chromium.crx")
 Copy-Item -LiteralPath (Join-Path $root "target\extension\odm-firefox.xpi") -Destination (Join-Path $dist "OrbitDownloadManager-$version-extension-firefox.xpi")
 Copy-Item -LiteralPath (Join-Path $root "target\extension\odm-chrome-store.zip") -Destination (Join-Path $dist "OrbitDownloadManager-$version-extension-chrome-store.zip")
 $files = Get-ChildItem -LiteralPath $dist -File | Where-Object Name -Like "OrbitDownloadManager-$version-*" | Sort-Object Name

@@ -107,6 +107,6 @@ if ($browser) {
   if ([Text.Encoding]::ASCII.GetString($magic) -ne "Cr24") { throw "generated CRX missing Cr24 header" }
   Move-Item -LiteralPath $genCrx -Destination $crxOut -Force
 } else {
-  Write-Warning "Chrome/Edge not found; skipping odm-chromium.crx"
+  throw "Chrome or Edge is required to pack odm-chromium.crx"
 }
 "built $out (chromium, firefox, chrome-store, odm-chromium.zip, odm-firefox.xpi, odm-chrome-store.zip, odm-chromium.crx; version $version)"

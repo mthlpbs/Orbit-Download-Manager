@@ -3,7 +3,7 @@
 // Each package carries the app's version and every file its manifest names; the unpacked copy's
 // key gives the ID the native host serves (crates/ipc/src/extension.rs); the Chrome Web Store's
 // copy has no key; Firefox's has Orbit's own add-on ID.
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import assert from "node:assert/strict";
 
@@ -15,6 +15,7 @@ const releaseVersion = readFileSync(new URL("VERSION", root), "utf8").trim();
 assert.equal(releaseVersion.split(".").map(Number).join("."), version, "release label matches Cargo");
 const ipc = readFileSync(new URL("crates/ipc/src/extension.rs", root), "utf8");
 const unpackedId = ipc.match(/UNPACKED_ID: &str = "([a-p]{32})"/)[1];
+const crxId = ipc.match(/CRX_ID: &str = "([a-p]{32})"/)[1];
 const firefoxId = ipc.match(/FIREFOX_ID: &str = "([^"]+)"/)[1];
 
 // A Chromium extension's ID: the first 32 hex digits of SHA-256 of its public key, 0-f as a-p.
@@ -48,7 +49,13 @@ for (const kind of ["chromium", "chrome-store", "firefox"]) {
   }
   if (kind === "firefox") assert.equal(m.browser_specific_settings.gecko.id, firefoxId);
 }
-for (const zip of ["odm-chromium.zip", "odm-firefox.xpi", "odm-chrome-store.zip"]) {
+for (const zip of ["odm-chromium.zip", "odm-firefox.xpi", "odm-chrome-store.zip", "odm-chromium.crx"]) {
   assert.ok(existsSync(new URL(zip, out)), zip);
 }
-console.log(`packages ok (version ${version}, unpacked ID ${unpackedId})`);
+const crx = readFileSync(new URL("odm-chromium.crx", out));
+assert.equal(crx.subarray(0, 4).toString("ascii"), "Cr24", "CRX has a Cr24 header");
+const pemPath = new URL("odm-chromium.pem", out);
+assert.ok(existsSync(pemPath), "CRX signing key");
+const pub = createPublicKey(createPrivateKey(readFileSync(pemPath))).export({ type: "spki", format: "der" });
+assert.equal(idOf(pub.toString("base64")), crxId, "the CRX key gives the ID the host serves");
+console.log(`packages ok (version ${version}, unpacked ID ${unpackedId}, CRX ID ${crxId})`);
