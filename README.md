@@ -30,6 +30,17 @@ GNU GPL, version 3 or later. Original contributors and third-party credits are r
 
 ## Download for Windows
 
+After the first [automated release](tools/release/README.md), install the portable
+edition from Orbit's Scoop bucket with the following commands.
+
+```powershell
+scoop bucket add orbit https://github.com/mthlpbs/Orbit-Download-Manager.git
+scoop install orbit/orbit-download-manager
+```
+
+Once Microsoft accepts the WinGet submission, install the desktop edition with
+`winget install --exact --id MithilaPrabashwara.OrbitDownloadManager`.
+
 Windows x64, ARM64 and 32-bit x86 builds are supported. Release files use the prefix
 `OrbitDownloadManager-<version>-`:
 

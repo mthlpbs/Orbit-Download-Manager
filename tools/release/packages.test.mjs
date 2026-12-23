@@ -1,0 +1,50 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { packages, submit, updateBucket } from "./packages.mjs";
+
+function fixture(suffixes) {
+  const files = {};
+  for (const suffix of suffixes) {
+    for (const name of ["setup" + suffix + ".exe", "portable" + suffix + ".zip"]) {
+      files["OrbitDownloadManager-26.01.02-" + name] = name;
+    }
+  }
+  files["SHA256SUMS.txt"] = Object.entries(files).map(([name, data]) =>
+    createHash("sha256").update(data).digest("hex") + "  " + name).join("\r\n");
+  return files;
+}
+
+test("Windows packages use the padded tag and portable archive root", () => {
+  const files = fixture(["", "-arm64", "-x86"]);
+  const { scoop, winget } = packages("26.01.02", name => files[name]);
+  assert.equal(Object.keys(winget).length, 3);
+  assert.equal(scoop.architecture.arm64.extract_dir, "OrbitDownloadManager-26.01.02-portable-arm64");
+  assert.match(scoop.architecture["32bit"].url, /portable-x86\.zip$/);
+  const installer = Object.values(winget).find(text => text.includes("InstallerType:"));
+  assert.equal(installer.match(/InstallerSha256: [A-F0-9]{64}/g).length, 3);
+  assert.match(installer, /26\.01\.02-setup\.exe/);
+});
+
+test("x64 release works and modified bytes fail verification", () => {
+  const files = fixture([""]);
+  const generate = () => packages("26.01.02", name => files[name]);
+  assert.deepEqual(Object.keys(generate().scoop.architecture), ["64bit"]);
+  files["OrbitDownloadManager-26.01.02-setup.exe"] = "changed";
+  assert.throws(generate, /Checksum mismatch/);
+});
+
+test("retries skip newer Scoop versions and existing WinGet PRs", async t => {
+  const replies = [
+    { content: Buffer.from('{"version":"26.02.01"}').toString("base64") },
+    null, { login: "example" }, [{ html_url: "existing PR" }]
+  ];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    assert.equal(options.method, "GET");
+    const value = replies.shift();
+    return Response.json(value, { status: value ? 200 : 404 });
+  });
+  await updateBucket({ version: "26.01.02" });
+  await submit("26.01.02", {});
+  assert.equal(replies.length, 0);
+});
