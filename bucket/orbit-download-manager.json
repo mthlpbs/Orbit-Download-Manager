@@ -1,0 +1,24 @@
+{
+    "version": "26.12.20",
+    "description": "Windows download manager for files, videos and torrents.",
+    "homepage": "https://github.com/mthlpbs/Orbit-Download-Manager",
+    "license": "GPL-3.0-or-later",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/mthlpbs/Orbit-Download-Manager/releases/download/26.12.20/OrbitDownloadManager-26.12.20-portable.zip",
+            "hash": "c1622ba810b76d711a758097bb7b7bee90166600a01dec5393d010bd1c754c1a",
+            "extract_dir": "OrbitDownloadManager-26.12.20-portable"
+        }
+    },
+    "bin": [
+        "orbitdownloadmanager-cli.exe",
+        "orbitdownloadmanager-mcp.exe"
+    ],
+    "shortcuts": [
+        [
+            "orbitdownloadmanager.exe",
+            "Orbit Download Manager"
+        ]
+    ],
+    "persist": "data"
+}
