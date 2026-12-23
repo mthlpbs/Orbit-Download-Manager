@@ -1,19 +1,14 @@
 name: Publish Windows release
 on:
-  release:
-    types: [published]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Published stable release (YY.MM.DD)
-        required: true
+  push:
+    branches: [publish-26.12.20]
 
 permissions:
   contents: read
 env:
-  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  TAG: 26.12.20
   GH_REPO: ${{ github.repository }}
-concurrency: orbit-release-${{ inputs.tag || github.event.release.tag_name }}
+concurrency: orbit-release-26.12.20
 
 jobs:
   inspect:
@@ -30,7 +25,8 @@ jobs:
           [[ "$(date -d "20${TAG//./-}" +%y.%m.%d)" == "$TAG" ]]
           gh api "repos/$GH_REPO/releases/tags/$TAG" > release.json
           jq -e '(.draft or .prerelease) | not' release.json
-          echo "build=$(jq '.assets | length == 0' release.json)" >> "$GITHUB_OUTPUT"
+          jq -e '.assets | length > 0' release.json
+          echo "build=false" >> "$GITHUB_OUTPUT"
 
   build:
     needs: inspect
