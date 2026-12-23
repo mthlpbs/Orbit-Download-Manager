@@ -1,106 +1,18 @@
-name: Publish Windows release
+name: Verify release manifests
 on:
   push:
     branches: [publish-26.12.20]
-
 permissions:
   contents: read
-env:
-  TAG: 26.12.20
-  GH_REPO: ${{ github.repository }}
-concurrency: orbit-release-26.12.20
-
 jobs:
-  inspect:
-    if: github.repository == 'mthlpbs/Orbit-Download-Manager' && !github.event.release.prerelease
+  verify:
     runs-on: ubuntu-latest
-    outputs:
-      build: ${{ steps.check.outputs.build }}
-    steps:
-      - id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$TAG" =~ ^[0-9]{2}\.[0-9]{2}\.[0-9]{2}$ ]]
-          [[ "$(date -d "20${TAG//./-}" +%y.%m.%d)" == "$TAG" ]]
-          gh api "repos/$GH_REPO/releases/tags/$TAG" > release.json
-          jq -e '(.draft or .prerelease) | not' release.json
-          jq -e '.assets | length > 0' release.json
-          echo "build=false" >> "$GITHUB_OUTPUT"
-
-  build:
-    needs: inspect
-    if: needs.inspect.outputs.build == 'true'
-    runs-on: windows-2025
-    strategy:
-      matrix:
-        include:
-          - { arch: x64, target: x86_64 }
-          - { arch: x86, target: i686 }
-          - { arch: arm64, target: aarch64 }
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
-      - name: Prepare Windows toolchain
-        run: |
-          rustup update stable
-          rustup default stable
-          rustup target add ${{ matrix.target }}-pc-windows-msvc
-          choco install nasm innosetup -y --no-progress
-          "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
-      - name: Package desktop
-        env:
-          LIBCLANG_PATH: C:\Program Files\LLVM\bin
-          ORBIT_RELEASE_PUBLIC_KEY: ${{ vars.ORBIT_RELEASE_PUBLIC_KEY }}
-        run: |
-          $date = [datetime]::ParseExact("20$env:TAG", 'yyyy.MM.dd', [cultureinfo]::InvariantCulture)
-          ./tools/release/build-windows.ps1 -Date $date -Arch ${{ matrix.arch }} -WithoutExtension
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-${{ matrix.arch }}
-          path: target/dist/desktop/OrbitDownloadManager-*
-          if-no-files-found: error
-
-  publish:
-    needs: [inspect, build]
-    if: |
-      always() && !cancelled() && needs.inspect.result == 'success' &&
-      (needs.build.result == 'success' || needs.inspect.outputs.build == 'false')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        if: needs.build.result == 'success'
-        with:
-          pattern: desktop-*
-          merge-multiple: true
-          path: dist
-      - name: Upload new assets or retrieve existing release
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
-          BUILD: ${{ needs.inspect.outputs.build }}
         run: |
-          if [[ "$BUILD" == true ]]; then
-            cd dist
-            sha256sum OrbitDownloadManager-* > SHA256SUMS.txt
-            gh release upload "$TAG" OrbitDownloadManager-* SHA256SUMS.txt
-          else
-            gh release download "$TAG" -D dist -p "OrbitDownloadManager-$TAG-*" -p SHA256SUMS.txt
-          fi
-      - name: Update Scoop bucket
-        id: scoop
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node tools/release/packages.mjs scoop
-      - name: Submit WinGet manifests
-        if: success() || failure() && steps.scoop.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
-        run: node tools/release/packages.mjs winget
+          gh release download 26.12.20 -D dist -p "OrbitDownloadManager-26.12.20-*" -p SHA256SUMS.txt
+          node --input-type=module -e "import { packages } from './tools/release/packages.mjs'; import fs from 'node:fs'; console.log('MANIFESTS='+JSON.stringify(packages('26.12.20', n=>fs.readFileSync('dist/'+n)).winget))"
