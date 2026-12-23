@@ -37,11 +37,14 @@ export function packages(version, read) {
     bin: ["orbitdownloadmanager-cli.exe", "orbitdownloadmanager-mcp.exe"],
     shortcuts: [["orbitdownloadmanager.exe", app]], persist: "data"
   };
-  const manifest = (type, body) => `PackageIdentifier: ${id}
+  const schema = "1.28.0";
+  const manifest = (type, body) => `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.${schema}.schema.json
+
+PackageIdentifier: ${id}
 PackageVersion: '${version}'
 ${body}
 ManifestType: ${type}
-ManifestVersion: 1.10.0
+ManifestVersion: ${schema}
 `;
   const winget = {
     [id + ".yaml"]: manifest("version", "DefaultLocale: en-US"),

@@ -19,6 +19,12 @@ test("Windows packages use the padded tag and portable archive root", () => {
   const files = fixture(["", "-arm64", "-x86"]);
   const { scoop, winget } = packages("26.01.02", name => files[name]);
   assert.equal(Object.keys(winget).length, 3);
+  for (const type of ["version", "installer", "defaultLocale"]) {
+    const yaml = Object.values(winget).find(text => text.includes("ManifestType: " + type + "\n"));
+    assert.equal(yaml.split("\n")[0],
+      `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.1.28.0.schema.json`);
+    assert.ok(yaml.endsWith("ManifestVersion: 1.28.0\n"));
+  }
   assert.equal(scoop.architecture.arm64.extract_dir, "OrbitDownloadManager-26.01.02-portable-arm64");
   assert.match(scoop.architecture["32bit"].url, /portable-x86\.zip$/);
   const installer = Object.values(winget).find(text => text.includes("InstallerType:"));
