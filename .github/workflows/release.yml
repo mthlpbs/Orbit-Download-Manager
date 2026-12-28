@@ -61,7 +61,7 @@ jobs:
         run: |
           $date = [datetime]::ParseExact("20$env:TAG", 'yyyy.MM.dd', [cultureinfo]::InvariantCulture)
           ./tools/release/build-windows.ps1 -Date $date -Arch ${{ matrix.arch }} -WithoutExtension
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.arch }}
           path: target/dist/desktop/OrbitDownloadManager-*
