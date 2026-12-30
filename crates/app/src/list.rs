@@ -190,7 +190,7 @@ pub fn filter_values(col: usize) -> Option<&'static [&'static str]> {
 /// The value a row has for a value-list column.
 fn row_value(row: &Row, col: usize) -> &str {
     match col {
-        1 if row.queued => "In a queue",
+        1 if row.queued || row.priority_tag.is_some() => "In a queue",
         1 => "Not in a queue",
         3 => row.status_group,
         c => &row.cells[c],
@@ -234,8 +234,9 @@ pub struct ListState {
     pub visible: [bool; COLS],
     /// Sorted column (data slot) and ascending?
     pub sort: Option<(usize, bool)>,
-    /// Vertical scroll in px (shown snapped to whole rows, as a Win32 list view scrolls).
+    /// Vertical scroll in logical pixels.
     pub scroll: f32,
+    wheel_remaining: f32,
     /// Horizontal scroll in px.
     pub hscroll: f32,
     drag: Option<HeaderDrag>,
@@ -273,6 +274,7 @@ impl Default for ListState {
             visible: [true; COLS],
             sort: None,
             scroll: 0.0,
+            wheel_remaining: 0.0,
             hscroll: 0.0,
             drag: None,
             // The list has the keys from the start (as Explorer's does), not after a click.
@@ -431,6 +433,9 @@ pub struct Row {
     pub icon: IconKey,
     /// In a queue: the Q column shows a queue icon (IDM: stacked files).
     pub queued: bool,
+    /// Optional priority tag (1..=9) shown as a numbered circle in the Q column.
+    pub priority_tag: Option<u8>,
+    pub priority: crate::model::Priority,
     pub has_torrent_stats: bool,
     pub cells: [String; COLS],
     /// The Status cell's whole text when the cell shows it short ("Checking 45%" for
@@ -465,6 +470,8 @@ pub struct ListResponse {
     pub context: Option<(Option<usize>, Pos2)>,
     /// The header was right-clicked here (column chooser).
     pub header_context: Option<Pos2>,
+    /// The Q column cell on a row was clicked (opens the priority tag menu).
+    pub queue_clicked: Option<(usize, Pos2)>,
     /// The sort column or direction changed.
     pub sort_changed: bool,
 }
@@ -499,8 +506,8 @@ fn keyboard(
         return false;
     }
     let page = ((client_h - row_h()) / row_h()).floor().max(1.0) as isize;
-    // The first row in view (the list scrolls by whole rows).
-    let top = (st.scroll / row_h()).round() as isize;
+    // The first row at least partly visible.
+    let top = (st.scroll / row_h()).floor() as isize;
     let last = n as isize - 1;
     let cur = focus.map(|s| s as isize);
     let (to, mods) = ui.input(|i| {
@@ -949,12 +956,26 @@ pub fn show(
         st.focused = true;
     }
     let bp = p.with_clip_rect(screen(body));
-    // Fully visible rows; the list scrolls by whole rows until the last one is fully shown.
-    let page_rows = (body.height() / row_h()).floor().max(1.0);
+    // Keep partial rows visible at both edges.
+    let page_rows = (body.height() / row_h()).max(1.0);
     let max_scroll = (rows.len() as f32 - page_rows).max(0.0) * row_h();
     if resp.hovered() {
-        st.scroll += winui::wheel_rows(ui, row_h(), page_rows) * row_h();
+        let delta = winui::wheel_rows(ui, row_h(), page_rows) * row_h();
+        if delta * st.wheel_remaining < 0.0 {
+            st.wheel_remaining = 0.0;
+        }
+        st.wheel_remaining += delta;
         st.hscroll -= ui.input(|i| i.smooth_scroll_delta.x);
+    }
+    let target = (st.scroll + st.wheel_remaining).clamp(0.0, max_scroll);
+    let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.1);
+    st.scroll += (target - st.scroll) * (1.0 - (-dt * 28.0).exp());
+    st.wheel_remaining = target - st.scroll;
+    if st.wheel_remaining.abs() < 0.35 {
+        st.scroll = target;
+        st.wheel_remaining = 0.0;
+    } else {
+        ui.ctx().request_repaint();
     }
     // Rows out of view are there for screen readers too (#111), as many as `reachable_rows`
     // gives around the view; one asked to scroll into view shows from this frame on.
@@ -965,7 +986,7 @@ pub fn show(
         .accesskit_node_builder(resp.id, |n| n.set_size_of_set(rows.len()))
         .is_some();
     let page = (body.height() / row_h()).floor().max(1.0) as usize;
-    let reach = winui::reachable_rows(rows.len(), (st.scroll / row_h()).round() as usize, page);
+    let reach = winui::reachable_rows(rows.len(), (st.scroll / row_h()).floor() as usize, page);
     if a11y && let Some(idx) = winui::row_asked_for(ui, reach.clone(), row_id) {
         st.scroll_to = Some(idx);
     }
@@ -986,6 +1007,7 @@ pub fn show(
         }
     }
     if let Some(row) = st.scroll_to.take() {
+        st.wheel_remaining = 0.0;
         let top = row as f32 * row_h();
         if top < st.scroll {
             st.scroll = top;
@@ -995,9 +1017,9 @@ pub fn show(
     }
     st.scroll = st.scroll.clamp(0.0, max_scroll);
     st.hscroll = st.hscroll.clamp(0.0, (content_w - row_w).max(0.0)).round();
-    let shown_scroll = (st.scroll / row_h()).round() * row_h();
+    let shown_scroll = st.scroll.round();
     let first = (shown_scroll / row_h()).floor() as usize;
-    let offset = 0.0;
+    let offset = shown_scroll - first as f32 * row_h();
     let visible = (body.height() / row_h()).ceil() as usize + 1;
     let last_right = cols.last().map_or(cl, |s| s.2);
     let mut cut_under_pointer = None;
@@ -1113,13 +1135,17 @@ pub fn show(
                 } else {
                     x0 + 6.0
                 };
-                if *c == 1 && row.queued {
-                    icons.paint_in(
-                        ui,
-                        &bp,
-                        IconKey::Silk("page_white_stack"),
-                        pos2(x0 + 2.0, top),
-                    );
+                if *c == 1 {
+                    if row.priority_tag.is_some() || row.priority != crate::model::Priority::Low {
+                        paint_priority_badge(&bp, *x0, *x1, top, row, sel);
+                    } else if row.queued {
+                        icons.paint_in(
+                            ui,
+                            &bp,
+                            IconKey::Silk("page_white_stack"),
+                            pos2(x0 + 2.0, top),
+                        );
+                    }
                 }
                 let cell = Rect::from_min_max(pos2(*x0, top), pos2(*x1 - 1.0, top + row_h()));
                 let cell_clip = bp.with_clip_rect(screen(cell.intersect(body)));
@@ -1149,7 +1175,26 @@ pub fn show(
                     .map(english)
                     .is_some_and(|h| cell.contains(h))
                 {
-                    let tip = if *c == STATUS {
+                    let tip = if *c == 1
+                        && (row.priority_tag.is_some()
+                            || row.priority != crate::model::Priority::Low)
+                    {
+                        let level = match row.priority {
+                            crate::model::Priority::Low => crate::i18n::t("Low"),
+                            crate::model::Priority::Normal => crate::i18n::t("Normal"),
+                            crate::model::Priority::High => crate::i18n::t("High"),
+                        };
+                        let label = row.priority_tag.map_or_else(
+                            || crate::i18n::t("Priority").to_string(),
+                            |tag| {
+                                crate::i18n::fmt(
+                                    crate::i18n::t("Priority #{tag}"),
+                                    &[("tag", &tag.to_string())],
+                                )
+                            },
+                        );
+                        format!("{label} · {level}")
+                    } else if *c == STATUS {
                         let events = status_tip(idx);
                         match &row.status_whole {
                             Some(whole) if events.is_empty() => whole.clone(),
@@ -1257,7 +1302,8 @@ pub fn show(
             1.0,
             &mut pos_rows,
         ) {
-            st.scroll = pos_rows.round() * row_h();
+            st.scroll = pos_rows * row_h();
+            st.wheel_remaining = 0.0;
             ui.ctx().request_repaint();
         }
     }
@@ -1315,7 +1361,15 @@ pub fn show(
                     });
                     out.file_menu = Some((i, on_screen));
                 }
-                (Some(i), _, false, false) => out.pick = Some(Pick::Only(i)),
+                (Some(i), _, false, false) => {
+                    out.pick = Some(Pick::Only(i));
+                    if cols
+                        .iter()
+                        .any(|(c, x0, x1)| *c == 1 && pos.x >= *x0 && pos.x <= *x1)
+                    {
+                        out.queue_clicked = Some((i, on_screen));
+                    }
+                }
                 (Some(to), _, ctrl, true) => out.pick = Some(Pick::Range { to, add: ctrl }),
                 (None, _, false, _) => out.pick = Some(Pick::Clear),
                 (None, _, true, _) => {}
@@ -1606,6 +1660,32 @@ fn paint_status_icon(p: &egui::Painter, kind: StatusKind, left: f32, top: f32, s
             );
         }
     }
+}
+
+/// Draw a high-contrast numbered circle (1..=9) inside the Q column cell.
+fn paint_priority_badge(p: &egui::Painter, x0: f32, x1: f32, top: f32, row: &Row, sel: bool) {
+    let center = winui::rect(Rect::from_min_max(
+        pos2(x0, top),
+        pos2(x1, top + row_h() - 1.0),
+    ))
+    .center();
+    let radius = ((row_h() - 3.0) * 0.5).clamp(6.0, 8.0);
+    let (fill, glyph) = match row.priority {
+        crate::model::Priority::Low => (Color32::from_rgb(0xC2, 0x41, 0x0C), ""),
+        crate::model::Priority::Normal => (Color32::from_rgb(0x03, 0x69, 0xA1), "N"),
+        crate::model::Priority::High => (Color32::from_rgb(0xB9, 0x1C, 0x36), "H"),
+    };
+    let edge = if sel { Color32::WHITE } else { fill };
+    p.circle_filled(center, radius, fill);
+    p.circle_stroke(center, radius, egui::Stroke::new(1.0, edge));
+    p.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        row.priority_tag
+            .map_or_else(|| glyph.to_owned(), |tag| tag.to_string()),
+        egui::FontId::proportional((radius * 1.45).round()),
+        Color32::WHITE,
+    );
 }
 
 /// Widen the default-width columns of a CJK interface so each header title fits beside its
@@ -2045,6 +2125,8 @@ mod tests {
             },
             icon: IconKey::Silk("page_white"),
             queued,
+            priority_tag: None,
+            priority: crate::model::Priority::Low,
             has_torrent_stats: source == "Torrent",
             cells,
             status_whole: None,
@@ -2223,7 +2305,7 @@ mod tests {
         assert!(widest + CELL_PAD > DEFAULT_WIDTHS[STATUS]);
         assert_eq!(
             status_width("en", "100\u{a0}%", wide),
-            (widest + CELL_PAD).ceil()
+            (widest + CELL_PAD + STATUS_ICON_W).ceil()
         );
     }
 
@@ -2318,6 +2400,8 @@ mod tests {
                 status_kind: StatusKind::Complete,
                 icon: IconKey::Silk("page_white"),
                 queued: false,
+                priority_tag: None,
+                priority: crate::model::Priority::Low,
                 has_torrent_stats: false,
                 cells: std::array::from_fn(|c| match c {
                     0 => format!("file-{i}.zip"),

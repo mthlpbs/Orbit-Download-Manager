@@ -5792,7 +5792,7 @@ fn page_title_ending(
 }
 
 /// Group box (`#dcdcdc` frame) with its caption (translated here) at x + 9.
-fn group(ui: &Ui, o: Pos2, x: f32, y: f32, w: f32, h: f32, caption: &str) {
+pub(crate) fn group(ui: &Ui, o: Pos2, x: f32, y: f32, w: f32, h: f32, caption: &str) {
     let p = ui.painter();
     let full = crate::i18n::t(caption);
     // A caption longer than the box is cut with "..." before its right edge (whole on hover).
@@ -6127,7 +6127,7 @@ mod tests {
         frame(&ctx, Vec::new(), |ui| {
             let (x, w) =
                 winui::buttons_to_right(ui.painter(), 392.0, 0.0, &[("Edit...", 73.0)], 160.0)[0];
-            edit = Rect::from_min_size(pos2(x, 89.0), vec2(w, 21.0));
+            edit = Rect::from_min_size(pos2(x, 118.0), vec2(w, 21.0));
             dlg.downloads(ui, Pos2::ZERO);
         });
         assert!(dlg.sub.is_none());

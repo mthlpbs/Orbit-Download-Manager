@@ -129,11 +129,7 @@ pub fn monitor_main(m: MonitorArgs) -> eframe::Result {
         crate::theme::select(&crate::theme::startup_id(&settings.theme), &cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx);
         crate::theme::language_fonts(&cc.egui_ctx);
-        crate::theme::update(
-            settings.dark_mode_support,
-            settings.always_dark,
-            &cc.egui_ctx,
-        );
+        crate::theme::update(settings.resolved_color_theme(), &cc.egui_ctx);
         ReportWindow::new(
             cc.egui_ctx.clone(),
             Job {

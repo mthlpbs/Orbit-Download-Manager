@@ -328,6 +328,7 @@ async function storedSwitch(id, key, after, defaultValue = false) {
   });
 }
 storedSwitch("media-title-name", "mediaTitleName", () => showMedia(current, connected));
+storedSwitch("capture-torrents", "captureTorrents", null, true);
 storedSwitch("site-cookies", "useSiteCookies", null, true);
 storedSwitch("show-download-button", "showDownloadButton", async () => {
   let host = "";

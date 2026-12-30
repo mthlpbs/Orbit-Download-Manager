@@ -86,6 +86,11 @@ assert.equal(await page.locator('#popup').evaluate(x=>x.getBoundingClientRect().
 await page.emulateMedia({colorScheme:'light'});
 await page.locator('#popup').screenshot({path:'target/extension-previews/settings-light.png'});
 assert.equal(await page.locator('#show-download-button').isChecked(),true);
+assert.equal(await page.locator('#capture-torrents').isChecked(),true);
+await page.locator('#capture-torrents').uncheck();
+await page.waitForFunction(()=>window.__popup.data.captureTorrents===false);
+await page.locator('#capture-torrents').check();
+await page.waitForFunction(()=>window.__popup.data.captureTorrents===true);
 assert.equal(await page.locator('#site-cookies').isChecked(),true);
 await page.locator('#site-cookies').uncheck();await page.waitForFunction(()=>window.__popup.data.useSiteCookies===false);
 await page.locator('#site-cookies').check();await page.waitForFunction(()=>window.__popup.data.useSiteCookies===true);

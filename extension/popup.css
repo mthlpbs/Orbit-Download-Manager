@@ -1,4 +1,4 @@
-/* Orbit UI — implemented from the Figma extension redesign and its two color modes. */
+/* Orbit popup and settings. The browser popup owns its background. */
 @font-face { font-family: Inter; src: url("fonts/InterVariable.woff2") format("woff2"); font-style: normal; font-weight: 100 900; font-display: swap; }
 :root {
   color-scheme: light;
@@ -132,4 +132,54 @@ select { appearance: none; flex: none; min-width: 52px; height: 29px; padding: 5
 .toast .icon { width: 14px; height: 14px; color: var(--success); }
 .toast.error .icon { color: var(--error); --icon: url("assets/alert.png"); }
 @media (prefers-reduced-motion: no-preference) { input[role="switch"], input[role="switch"]::before { transition: background-color .12s, transform .12s; } }
+/* A softly lit backing keeps the glass visible in the browser's opaque popup. */
+@media (forced-colors: none) {
+  :root {
+    --bg: #e9f1fb; --text: #112843; --secondary: #384f69; --muted: #536981;
+    --card: #ffffff63; --raised: #ffffff78; --edge: #ffffffad;
+    --accent: #1266db; --link: #064fb7; --track: #70849c94; --tint: #177efa1f;
+    --sky: #70d8ff88; --iris: #a09cff70; --aqua: #8ff4d98c;
+    --rim: #ffffffed; --shadow: #143b741a; --glint: #ffffff54;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1728; --text: #f6faff; --secondary: #cfdfef; --muted: #adc3d9;
+      --card: #13233673; --raised: #d8edff12; --edge: #d7eeff29;
+      --accent: #2375e8; --link: #90dbff; --track: #bcd6f144; --tint: #67bfff28;
+      --sky: #136ea690; --iris: #5943a67a; --aqua: #006b7273;
+      --rim: #edfaff49; --shadow: #030a1c47; --glint: #ffffff10;
+    }
+  }
+  .popup {
+    background: radial-gradient(ellipse 95% 56% at 3% 0%, var(--sky), transparent),
+      radial-gradient(ellipse 80% 60% at 105% 43%, var(--iris), transparent),
+      radial-gradient(ellipse 80% 52% at 12% 104%, var(--aqua), transparent), var(--bg);
+    box-shadow: inset 0 1px var(--rim);
+  }
+  .card, .connection-alert, .media-list li, .toast {
+    -webkit-backdrop-filter: blur(18px) saturate(145%);
+    backdrop-filter: blur(18px) saturate(145%);
+    background-image: linear-gradient(145deg,var(--glint),transparent 44%,var(--glint));
+    box-shadow: inset 0 1px var(--rim), inset 0 -1px var(--edge), 0 5px 14px -4px var(--shadow);
+  }
+  .card, .connection-alert { border-radius: 18px; }
+  .media-list li { margin-inline: 1px; }
+  .small-button, select, .media-actions .download, .count, input[role="switch"], .icon-button:hover {
+    box-shadow: inset 0 1px var(--rim), inset 0 -1px #0002, 0 2px 5px var(--shadow);
+    border-radius: 999px;
+  }
+  select option { background: var(--bg); color: var(--text); }
+  input[role="switch"]:checked, .small-button.primary {
+    background: linear-gradient(165deg,#499dfb,#1664da 60%,#1858c2);
+  }
+  input[role="switch"]::before {
+    background: radial-gradient(circle at 36% 24%,white 26%,#daedff 85%);
+    box-shadow: inset 0 1px white, 0 1px 3px #001e5059;
+  }
+  .status.ok .dot { box-shadow: 0 0 0 3px #26cc9024; }
+  .toast { background-color: color-mix(in srgb,var(--toast-bg) 88%,transparent); }
+  @media (prefers-reduced-transparency: reduce) {
+    .card, .connection-alert, .media-list li, .toast { backdrop-filter: none; background-color: var(--bg); color: var(--text); }
+  }
+}
 @media (forced-colors: active) { input[role="switch"] { border: 1px solid ButtonText; } input[role="switch"]:checked { background: Highlight; } .icon { background: ButtonText; } :where(button,a,input,select):focus-visible { outline-color: Highlight; } }

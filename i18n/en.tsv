@@ -356,7 +356,7 @@
 #. window title in the Options window
 #. window title: the addresses whose downloads stay with the browser
 	Addresses left to the browser	Addresses left to the browser
-#. text in helpers.rs
+#. group box title in helpers.rs
 	Advanced	Advanced
 #. text in extension.rs
 #. a check of Test browser integration (Options → General)
@@ -422,9 +422,8 @@
 #. text in the Link grabber window
 #. Link grabber, a link's status: the remedy from the failure's sentence, for a site whose bot check lets only browsers through. The sentence, with the same advice, is the cell's hover tip
 	Alt+click the link	Alt+click the link
-#. message or event log entry in the main window
-#. View menu: a check item; dark mode on, whatever the system's setting
-	Always dark	Always dark
+#. text in the Download video window
+	Always check	Always check
 #. text in the Options window
 #. Options → Archives: where extracted files go
 	Always into a folder named after it	Always into a folder named after it
@@ -534,15 +533,21 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Austria	Austria
-#. checkbox in the Options window; text in the Options window
+#. checkbox in the Options window; text in the Options window; text in the Download video window
 #. checkbox: the User-Agent is the default browser's, which ODM finds itself
 	Automatic	Automatic
 #. text in remote.rs
 #. remote control page (on a phone): category choice: the category follows the file's type
 	Automatic (by file type)	Automatic (by file type)
+#. text in the Download video window
+	Automatic fixes known media issues when possible. Always check also checks existing files.	Automatic fixes known media issues when possible. Always check also checks existing files.
+#. window title in history.rs
+	Automatically delete history	Automatically delete history
 #. text in the Options window
 #. {category} = a category name such as "Music" (keep the braces as they are)
 	Automatically put in "{category}" category the following file types:	Automatically put in "{category}" category the following file types:
+#. option (radio button) in history.rs
+	Automatically remove after	Automatically remove after
 #. text in the Options window
 	Automatically start downloading the following file types:	Automatically start downloading the following file types:
 #. text in countries.rs
@@ -627,7 +632,7 @@
 	Browse...	Browse...
 #. text in helpers.rs
 	Browser	Browser
-#. text in helpers.rs
+#. group box title in helpers.rs
 	Browser cookies	Browser cookies
 #. text in the Options window
 	Browser executable	Browser executable
@@ -679,7 +684,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Canada	Canada
-#. button in the Batch download window; button in categories.rs; text in the Checksum window; button in a dialog box; button in extracting archives (a download's log, the Archive password window); button in the Find window; button in freshlink.rs; text in freshlink.rs; button in gallerydlg.rs; text in the Link grabber window; text in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in helpers.rs; button in the Options window; button in a download's progress window; text in remote.rs; button in the Scheduler window; button in the Add torrent window; button in the Download video window
+#. button in the Batch download window; button in categories.rs; text in the Checksum window; button in a dialog box; button in extracting archives (a download's log, the Archive password window); button in the Find window; button in freshlink.rs; text in freshlink.rs; button in gallerydlg.rs; text in the Link grabber window; text in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in helpers.rs; button in history.rs; button in the Options window; button in a download's progress window; text in remote.rs; button in the Scheduler window; button in the Add torrent window; button in the Download video window
 #. button: stop downloading the update
 	Cancel	Cancel
 #. window title in a dialog box
@@ -815,6 +820,10 @@
 #. text in remote.rs
 #. remote control page (on a phone): what the ".torrent file" button does (screen readers)
 	Choose a .torrent file	Choose a .torrent file
+#. message or event log entry in the main window
+	Choose a priority from 1 to 9.	Choose a priority from 1 to 9.
+#. text in helpers.rs
+	Choose a program or use the copy detected by Orbit.	Choose a program or use the copy detected by Orbit.
 #. text in a dialog box
 	Choose a proxy for this download only	Choose a proxy for this download only
 #. text in the Download video window
@@ -895,10 +904,12 @@
 #. text in the download list (sizes, speeds, status)
 #. {size} = a file size such as "4.2 MB" (keep the braces as they are)
 	Complete · {size}	Complete · {size}
+#. text in history.rs
+	Completed downloads will remain in history.	Completed downloads will remain in history.
 #. text in the download list (sizes, speeds, status)
 #. category name: compressed archives (zip, rar, 7z)
 	Compressed	Compressed
-#. text in helpers.rs
+#. group box title in helpers.rs
 	Configuration file (optional)	Configuration file (optional)
 #. text in the Options window
 #. Options → DNS settings: NextDNS's own configuration ID (optional)
@@ -1030,6 +1041,8 @@
 #. text in the Options window
 #. a date's order: day first (30/10/2026)
 	Day, month, year	Day, month, year
+#. text in history.rs
+	days	days
 #. page title in the Options window
 	Debrid service accounts	Debrid service accounts
 #. text in the Scheduler window
@@ -1085,6 +1098,8 @@
 	Description or part of the description	Description or part of the description
 #. text in a download's Properties window
 	Description:	Description:
+#. group box title in the Download video window
+	Destination	Destination
 #. text in helpers.rs
 	Detect again	Detect again
 #. text in helpers.rs
@@ -1097,6 +1112,8 @@
 	DHT off	DHT off
 #. window title in freshlink.rs
 	Different download link	Different download link
+#. option (radio button) in history.rs
+	Disable automatic cleanup	Disable automatic cleanup
 #. text in errors.rs
 #. {error} = an error message (keep the braces as they are)
 	disk error: {error}	disk error: {error}
@@ -1330,13 +1347,11 @@
 	Email	Email
 #. checkbox in helpers.rs
 	Embed subtitles (converted to SRT)	Embed subtitles (converted to SRT)
-#. text in the Download video window
-	Embedding	Embedding
-#. text in helpers.rs
-	Embedding & metadata	Embedding & metadata
 #. text in gallerydlg.rs
 #. in Download a gallery, after the "Files at most" box
 	Empty: all of them. On most sites the newest come first.	Empty: all of them. On most sites the newest come first.
+#. text in helpers.rs
+	Enable the configuration file in the video window. Orbit handles transfers.	Enable the configuration file in the video window. Orbit handles transfers.
 #. text in crashui.rs
 #. crash report window button: end the frozen ODM and start it again
 	End and restart ODM	End and restart ODM
@@ -1353,10 +1368,14 @@
 #. text in the Add torrent window
 #. Add trackers: OK with an empty box
 	Enter a tracker's address, one a line	Enter a tracker's address, one a line
+#. text in history.rs
+	Enter a whole number of days greater than zero.	Enter a whole number of days greater than zero.
 #. window title in a dialog box
 	Enter new address to download	Enter new address to download
 #. window title in the Scheduler window
 	Enter queue name	Enter queue name
+#. text in history.rs
+	Enter today or an earlier date in YYYY-MM-DD format.	Enter today or an earlier date in YYYY-MM-DD format.
 #. text in rssdlg.rs
 #. RSS feeds window, Download rules: which episodes to take (season x episode)
 	Episodes:	Episodes:
@@ -1402,7 +1421,8 @@
 	Example:	Example:
 #. text in the Options window
 	Exceptions:	Exceptions:
-#. text in the tray icon's menu
+#. button in the main window; text in the tray icon's menu
+#. button to close the priority tagging warning overlay popup
 #. verb: quit the app
 	Exit	Exit
 #. text in the Options window
@@ -1477,6 +1497,12 @@
 #. text in the Add torrent window
 #. Torrent settings, at the bottom
 	Fetched again every 7 days. Changes apply when no torrent is running.	Fetched again every 7 days. Changes apply when no torrent is running.
+#. text in the Download video window
+	FFmpeg is available	FFmpeg is available
+#. text in the Download video window
+	FFmpeg is required	FFmpeg is required
+#. group box title in helpers.rs; group box title in the Download video window
+	FFmpeg processing	FFmpeg processing
 #. text in helpers.rs
 #. helper name and what it does (ffmpeg is a program's name)
 	ffmpeg: joins picture and sound	ffmpeg: joins picture and sound
@@ -1498,12 +1524,14 @@
 	File managers show where the files marked this way came from. Unticked, no download is marked.	File managers show where the files marked this way came from. Unticked, no download is marked.
 #. text in the Scheduler window
 	File Name	File Name
-#. text in helpers.rs; text in the Download video window
+#. group box title in helpers.rs; text in the Download video window
 	File name	File name
 #. checkbox in the Find window
 	File name or part of the name	File name or part of the name
 #. window title in a download's Properties window
 	File Properties	File Properties
+#. text in the Download video window
+	File repair	File repair
 #. text in the Options window
 #. tab title
 	File types	File types
@@ -1593,8 +1621,6 @@
 #. text in remote.rs
 #. remote control page (on a phone): question before unpairing this phone
 	Forget this device? It needs a new code to connect again.	Forget this device? It needs a new code to connect again.
-#. text in helpers.rs; text in the Download video window
-	Format	Format
 #. text in the Download video window
 	Format code	Format code
 #. text in the Scheduler window
@@ -1777,6 +1803,8 @@
 #. checkbox in the Link grabber window; text in the Link grabber window; checkbox in the Options window
 #. Link grabber check box (IDM's "Hide HTML files"): links to web pages are not shown
 	Hide web pages	Hide web pages
+#. message or event log entry in the main window; text in the download list
+	High	High
 #. text in the Options window
 	Hold Alt while clicking a link to let the browser download it instead of Orbit Download Manager.	Hold Alt while clicking a link to let the browser download it instead of Orbit Download Manager.
 #. link (opens a web page) in the Help menu's windows (About, updates, shortcuts, Tell a friend)
@@ -1861,7 +1889,7 @@
 #. text in a download's progress window
 #. the torrent's identifier
 	Info hash	Info hash
-#. checkbox in helpers.rs
+#. checkbox in helpers.rs; checkbox in the Download video window
 	Info JSON (MKV only)	Info JSON (MKV only)
 #. text in a dialog box
 	Inspect this ZIP archive and select individual files to download	Inspect this ZIP archive and select individual files to download
@@ -1894,6 +1922,8 @@
 	Into a folder named after it, when it holds several things	Into a folder named after it, when it holds several things
 #. text in a dialog box
 	Invalid address	Invalid address
+#. message or event log entry in the main window
+	Invalid priority order	Invalid priority order
 #. text in a dialog box
 	Invalid proxy on line {line}	Invalid proxy on line {line}
 #. text in the Options window
@@ -2152,6 +2182,8 @@
 #. text in the Download video window
 #. the trailing ... means it is still going on: keep it
 	Looking the page up...	Looking the page up...
+#. message or event log entry in the main window; text in the download list
+	Low	Low
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Luxembourg	Luxembourg
@@ -2244,7 +2276,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Mayotte	Mayotte
-#. checkbox in helpers.rs
+#. checkbox in helpers.rs; checkbox in the Download video window
 	Media metadata	Media metadata
 #. text in whereis.rs
 #. how far a download's server is, by its round trip (60 to 150 ms)
@@ -2533,6 +2565,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Norfolk Island	Norfolk Island
+#. message or event log entry in the main window; text in the download list
+	Normal	Normal
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	North Korea	North Korea
@@ -2621,7 +2655,7 @@
 #. text in remote.rs
 #. remote control page (on a phone): no pairing code is shown in ODM; "Pair a device" is ODM's button
 	ODM shows no code now. Click Pair a device there first.	ODM shows no code now. Click Pair a device there first.
-#. option (radio button) in the Options window
+#. option (radio button) in the Options window; text in the Download video window
 	Off	Off
 #. text in a dialog box
 	Off (direct)	Off (direct)
@@ -2641,7 +2675,7 @@
 #. text in the Link grabber window
 #. Link grabber, a link's status: the server hasn't the file; {status} is the HTTP code (404)
 	Offline ({status})	Offline ({status})
-#. button in the Batch download window; button in categories.rs; text in the Checksum window; button in a dialog box; text in extracting archives (a download's log, the Archive password window); text in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in the Options window; button in a download's Properties window; button in the Scheduler window; button in the Add torrent window
+#. button in the Batch download window; button in categories.rs; text in the Checksum window; button in a dialog box; text in extracting archives (a download's log, the Archive password window); text in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in the Help menu's windows (About, updates, shortcuts, Tell a friend); button in helpers.rs; button in the Options window; button in a download's Properties window; button in the Scheduler window; button in the Add torrent window
 	OK	OK
 #. text in countries.rs
 #. a country's name (where a download's server is)
@@ -2690,6 +2724,8 @@
 #. text in the Scheduler window
 #. the Scheduler, under "Wake the computer to run this queue" (Linux): the computer's wake alarm can be set by an administrator only
 	Only an administrator can allow this	Only an administrator can allow this
+#. text in history.rs
+	Only completed entries are removed. Files stay on disk.	Only completed entries are removed. Files stay on disk.
 #. tooltip (why a control is greyed) in the Download video window
 #. why "Embed subtitles" is greyed: the chosen file type can't hold subtitles
 	Only MP4 and MKV videos can hold subtitles	Only MP4 and MKV videos can hold subtitles
@@ -2806,8 +2842,6 @@
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 #. {version} = a version number (keep the braces as they are)
 	Orbit Download Manager {version} is available (released {date}).	Orbit Download Manager {version} is available (released {date}).
-#. text in helpers.rs
-	Orbit runs these tools to fetch, download and merge video. Change one to use your own copy.	Orbit runs these tools to fetch, download and merge video. Change one to use your own copy.
 #. text in the Options window
 	Orbit runs this program when a download finishes. Use [File] where the downloaded file path belongs in your arguments. Orbit appends the path when [File] is omitted.	Orbit runs this program when a download finishes. Use [File] where the downloaded file path belongs in your arguments. Orbit appends the path when [File] is omitted.
 #. text in the Options window
@@ -2957,6 +2991,16 @@
 #. text in a dialog box
 #. tooltip of the greyed Preview button in Download File Info
 	Preview is available for video files	Preview is available for video files
+#. message or event log entry in the main window; text in the download list
+	Priority	Priority
+#. text in the download list
+	Priority #{tag}	Priority #{tag}
+#. message or event log entry in the main window
+#. message explaining why priority tagging cannot be used for a single download
+	Priority tagging is only available when multiple files are downloading or queued.	Priority tagging is only available when multiple files are downloading or queued.
+#. message or event log entry in the main window
+#. title of overlay warning when priority tagging is unavailable
+	Priority tagging unavailable	Priority tagging unavailable
 #. text in the Download video window
 #. a private-window video's authentication failure: only cookies supplied by that private window may be used, even after restarting ODM
 	Private-window downloads do not use Cookies for video sites from Options. Open the page in a private window, sign in there, and use its Download video button again.	Private-window downloads do not use Cookies for video sites from Options. Open the page in a private window, sign in there, and use its Download video button again.
@@ -2965,7 +3009,7 @@
 #. text in the Options window
 #. Options → Sites Logins → Cookies for video sites: label before the browser profile's name or folder (may stay empty)
 	Profile (optional):	Profile (optional):
-#. text in helpers.rs; text in the download list (sizes, speeds, status)
+#. group box title in helpers.rs; text in the download list (sizes, speeds, status)
 #. category name: programs and installers (exe, msi)
 	Programs	Programs
 #. text in helpers.rs
@@ -2995,7 +3039,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Qatar	Qatar
-#. text in the Download video window
+#. group box title in the Download video window; text in the Download video window
 	Quality	Quality
 #. text in the tray icon's menu
 #. tray submenu for starting, stopping and scheduling queues
@@ -3099,6 +3143,10 @@
 #. text in a dialog box
 #. choice in Delete category: its downloads leave the list (not their files; running ones move to General)
 	Remove its downloads from the list (running ones move to General)	Remove its downloads from the list (running ones move to General)
+#. text in history.rs
+	Remove now	Remove now
+#. option (radio button) in history.rs
+	Remove once before	Remove once before
 #. text in remote.rs
 #. remote control page (on a phone): question before removing a download; {name} its file name
 #. {name} = a file name (keep the braces as they are)
@@ -3143,6 +3191,8 @@
 	Rotate after each chunk	Rotate after each chunk
 #. window title in rssdlg.rs
 	RSS feeds	RSS feeds
+#. text in history.rs
+	Runs when saved, at startup and hourly while Orbit is open.	Runs when saved, at startup and hourly while Orbit is open.
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Russia	Russia
@@ -3196,7 +3246,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Saudi Arabia	Saudi Arabia
-#. button in helpers.rs; text in the Download video window
+#. button in helpers.rs; text in history.rs
 	Save	Save
 #. text in a dialog box
 	Save As	Save As
@@ -3525,6 +3575,8 @@
 #. the kind of file the Open dialog lists (sound files)
 #. tab title: sound settings
 	Sounds	Sounds
+#. group box title in the Download video window
+	Source	Source
 #. link (opens a web page) in the Help menu's windows (About, updates, shortcuts, Tell a friend)
 	Source code	Source code
 #. text in the Link grabber window
@@ -3668,7 +3720,7 @@
 #. text in the Scheduler window
 #. Sunday, as short as a calendar's column head (two letters in English)
 	Su	Su
-#. text in helpers.rs; checkbox in the Download video window
+#. group box title in helpers.rs; checkbox in the Download video window
 #. checkbox in Download video: subtitles go inside the video file instead of a separate .srt file beside it
 	Subtitles	Subtitles
 #. text in the download list (sizes, speeds, status)
@@ -3713,6 +3765,8 @@
 	Syria	Syria
 #. text in a dialog box
 	System proxy	System proxy
+#. message or event log entry in the main window
+	Tag {missing} must be assigned before assigning tag {tag}.	Tag {missing} must be assigned before assigning tag {tag}.
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Taiwan	Taiwan
@@ -4294,8 +4348,6 @@
 #. text in extension.rs
 #. step 4 of turning on the Safari extension; the quoted switch name is what Safari's settings show in this language: use Apple's own words for it, or keep the English name when unsure
 	Turn on "Show features for web developers".	Turn on "Show features for web developers".
-#. text in helpers.rs
-	Turn on configuration-file mode in the video download window. Orbit handles transfers; external downloader commands are ignored.	Turn on configuration-file mode in the video download window. Orbit handles transfers; external downloader commands are ignored.
 #. text in extension.rs
 #. the headline of the window that shows how to turn on the Safari extension
 	Turn on the extension in Safari	Turn on the extension in Safari
@@ -4509,6 +4561,8 @@
 	Video codec	Video codec
 #. text in the tray icon's menu
 	Video download	Video download
+#. group box title in helpers.rs; group box title in the Download video window
+	Video format	Video format
 #. text in the Download video window
 	Video lookups use yt-dlp (about 23 MB, checked against its signature).	Video lookups use yt-dlp (about 23 MB, checked against its signature).
 #. text in playlistdlg.rs
@@ -4585,6 +4639,8 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Wallis and Futuna	Wallis and Futuna
+#. text in the Download video window
+	Warn only	Warn only
 #. text in the Scheduler window
 #. Wednesday, as short as a calendar's column head (two letters in English)
 	We	We
@@ -4746,6 +4802,8 @@
 #. text in helpers.rs
 #. helper name and what it does (yt-dlp is a program's name)
 	yt-dlp: finds the video	yt-dlp: finds the video
+#. text in history.rs
+	YYYY-MM-DD. This leaves your automatic schedule unchanged.	YYYY-MM-DD. This leaves your automatic schedule unchanged.
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Zambia	Zambia
@@ -5641,6 +5699,11 @@ menu	Aqua	Aqua
 #. menu command in the main window
 menu	Arrange files	Arrange files
 #. menu command in the main window
+#. View → Color theme: follow the operating system's light/dark setting
+menu	Auto	Auto
+#. menu command in the main window
+menu	Automatically delete history…	Automatically delete history…
+#. menu command in the main window
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	Batch from &clipboard	Batch from &clipboard
 #. menu command in the main window
@@ -5699,6 +5762,12 @@ menu	Classic	Classic
 #. menu command in the main window
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	Clear all &filters	Clear all &filters
+#. menu command in the main window; menu command in the main window (menus, toolbar, Categories pane)
+#. priority tag menu: remove the assigned number tag from a download
+menu	Clear tag	Clear tag
+#. menu command in the main window
+#. View menu: submenu choosing the color theme (Auto, Dark, Light)
+menu	Color theme	Color theme
 #. menu command in the main window
 menu	Copy magnet link	Copy magnet link
 #. menu command in the main window
@@ -5707,7 +5776,8 @@ menu	Create new queue	Create new queue
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	Cu&t	Cu&t
 #. menu command in the main window
-menu	Dark Mode support	Dark Mode support
+#. View → Color theme: force dark mode
+menu	Dark	Dark
 #. menu command in the main window
 #. verb: deletes the category
 #. verb: deletes the queue
@@ -5785,6 +5855,9 @@ menu	Its first frame didn't show within 10 seconds	Its first frame didn't show w
 #. View → Draw with: a greyed note under "… didn't start here"; why: ODM crashed or was closed while starting with it
 menu	Its last start ended before its first frame	Its last start ended before its first frame
 #. menu command in the main window
+#. View → Color theme: force light mode
+menu	Light	Light
+#. menu command in the main window
 #. View → Theme: a style theme's name (Windows XP's look), a name: keep "Luna" as written
 menu	Luna	Luna
 #. menu command in the main window
@@ -5847,6 +5920,11 @@ menu	OpenGL's first frame didn't show within 10 seconds	OpenGL's first frame did
 menu	OpenGL's last start ended before its first frame	OpenGL's last start ended before its first frame
 #. menu command in the main window
 menu	Preview video	Preview video
+#. menu command in the main window; menu command in the main window (menus, toolbar, Categories pane)
+menu	Priority	Priority
+#. menu command in the main window
+#. right-click menu: priority tag submenu (1..9)
+menu	Priority tag	Priority tag
 #. menu command in the main window
 #. what double-clicking a download does — noun: show its properties
 #. noun: opens the download's Properties window
@@ -5919,17 +5997,12 @@ menu	Stop	Stop
 #. menu command in the main window
 menu	Stop Download	Stop Download
 #. menu command in the main window
-menu	SwiftUI	SwiftUI
-#. menu command in the main window
 #. View menu: submenu choosing how the text is drawn (smooth or classic)
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 menu	Te&xt	Te&xt
 #. menu command in the main window
 #. View → Draw with: a greyed note under "… didn't start here"; why: the graphics card stopped working twice (a driver update or reset)
 menu	The graphics card was lost twice in 10 minutes	The graphics card was lost twice in 10 minutes
-#. menu command in the main window
-#. View menu: submenu choosing ODM's look (colours, sizes, icons): Classic, Native…
-menu	Theme	Theme
 #. menu command in the main window; menu command in the main window (menus, toolbar, Categories pane)
 #. noun: the toolbar (submenu of View with its settings)
 menu	Toolbar	Toolbar
@@ -5959,7 +6032,8 @@ menu	Vulkan didn't start here: OpenGL draws	Vulkan didn't start here: OpenGL dra
 #. View → Draw with: a greyed note; Vulkan draws the windows through a software renderer instead of a graphics card
 menu	Vulkan draws with a software renderer	Vulkan draws with a software renderer
 #. menu command in the main window
-menu	WinUI	WinUI
+#. View menu: submenu choosing ODM's window look (colours, sizes, icons): Classic, Native…
+menu	Window theme	Window theme
 #. toolbar button in the main window
 toolbar	Add Torrent	Add Torrent
 #. toolbar button in the main window

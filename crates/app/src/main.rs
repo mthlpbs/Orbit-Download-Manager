@@ -24,6 +24,7 @@ mod extension;
 mod extractq;
 mod fileicons;
 mod find;
+mod history;
 mod finish;
 mod freshlink;
 mod gallerydlg;
@@ -42,6 +43,7 @@ mod model;
 mod native;
 mod netwatch;
 mod options;
+mod order;
 mod pacfetch;
 mod palette;
 mod playlistdlg;
@@ -477,7 +479,10 @@ fn app() -> eframe::Result {
     if let Some(data) = odm_ipc::data_dir() {
         crash::start(
             &data,
-            crash::session("en", loaded.settings.dark_mode_support),
+            crash::session(
+                "en",
+                loaded.settings.resolved_color_theme() != settings::ColorTheme::Light,
+            ),
             at_login,
         );
     }

@@ -14,16 +14,21 @@
 button, .status {
   box-sizing: border-box;
   color: #f4f2fa;
-  background: linear-gradient(#ffffff1a, #ffffff05), #161227;
-  border: 1px solid #ffffff24;
-  box-shadow: inset 0 1px #ffffff20, 0 6px 9px #0005;
+  background: linear-gradient(145deg,#ffffff36,transparent 45%,#95dfff20), #081425cf;
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid #d6f1ff42;
+  box-shadow: inset 0 1px #ffffff63, inset 0 -1px #a5daff33, 0 2px 7px #02132833;
   font: 600 13px/1.25 "Segoe UI", system-ui, sans-serif;
 }
 button {
   display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; min-width: 36px; min-height: 36px;
-  padding: 5px 7px; border-radius: 15px; margin-left: auto; cursor: pointer;
+  padding: 5px 7px; border-radius: 999px; margin-left: auto; cursor: pointer;
 }
-button:hover { background-color: #2b2242; }
+button:not(:hover,:focus-visible,[aria-disabled="true"]) { background-color: #0b172c38; opacity: .72; }
+svg { filter: drop-shadow(0 1px 2px #0017299c); }
+@media (prefers-reduced-motion: no-preference) { button { transition: opacity .14s, background-color .14s; } }
+@media (prefers-reduced-transparency: reduce) { button, .status { background: #101e30 !important; opacity: 1 !important; } }
 button:focus-visible { outline: 2px solid #e0c8ff; outline-offset: -3px; }
 button[aria-disabled="true"] { cursor: wait; }
 svg { width: 20px; height: 20px; flex: none; }

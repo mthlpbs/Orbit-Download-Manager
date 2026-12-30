@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use egui::{Pos2, Ui, pos2};
+#[cfg(test)]
 use odm_engine::state::state_path;
 use odm_engine::{Destination, Download, Options, Request};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
@@ -482,6 +483,7 @@ enum Cmd {
     Resume,
     StopAll,
     DeleteCompleted,
+    HistoryCleanup,
     /// Start / stop a queue (index into `App::queues`).
     StartQueue(usize),
     StopQueue(usize),
@@ -515,11 +517,14 @@ enum Cmd {
     /// Right-click → Add to queue → queue index; Delete from queue.
     AddToQueue(usize),
     RemoveFromQueue,
-    /// View → Dark Mode support.
-    ToggleDarkMode,
-    /// View → Always dark (#60).
-    ToggleAlwaysDark,
-    /// View → Theme → a theme (#45): a built-in's id or a theme file's name.
+    /// Priority tag (1..=9) controlling download order.
+    SetPriorityTag(u8),
+    SetPriority(model::Priority),
+    /// Remove a download's priority tag.
+    ClearPriorityTag,
+    /// View → Color theme: Auto, Dark, or Light.
+    ColorTheme(crate::settings::ColorTheme),
+    /// View → Window theme → a theme (#45): a built-in's id or a theme file's name.
     Theme(&'static str),
     /// View → Theme → Open themes folder.
     OpenThemesFolder,
@@ -1099,6 +1104,17 @@ enum Popup {
     DropTarget,
     /// Categories right-click: the node's view (None: the "Queues" root).
     Node(Option<View>),
+    /// Q column click: priority tag picker (1..=9, Clear) for a download.
+    Tag(u64),
+}
+
+/// Tracks active single/batch download sessions for taskbar progress, badges, and Jump List.
+#[derive(Default)]
+struct DownloadSession {
+    items: std::collections::HashSet<u64>,
+    completed: std::collections::HashSet<u64>,
+    failed: std::collections::HashSet<u64>,
+    multi: bool,
 }
 
 /// Hidden to the tray, the window's memory is given back 2 s after it hid (its last frames done),
@@ -1457,11 +1473,25 @@ pub struct App {
     helper_started: HashMap<u64, Option<u64>>,
     helper_own: HashMap<u64, Option<u64>>,
     limit_restarts: Vec<u64>,
+    history_dialog: Option<crate::history::Dialog>,
+    history_checked: Option<Instant>,
     find: Option<crate::find::Find>,
     /// The last search, for Find Next.
     last_find: Option<crate::find::Query>,
     /// A message with OK: its window title and message: "Cannot find …", an export that failed…
     notice: Option<(&'static str, String)>,
+    /// In-window modal overlay warning popup with an Exit button (priority tagging errors).
+    overlay_alert: Option<(String, String)>,
+    /// Untagged downloads automatically paused while priority-tagged downloads run first.
+    priority_deferred: Vec<u64>,
+    priority_capacity: u64,
+    /// Active download session for aggregate taskbar progress, badges, and Jump List.
+    session: DownloadSession,
+    /// Failed download IDs shown in the red taskbar overlay badge until focus/restore.
+    unseen_failed_badge: std::collections::HashSet<u64>,
+    last_main_focused: bool,
+    last_main_minimized: bool,
+    last_main_hidden: bool,
     /// The list files Import is reading, beside the window (#805).
     importing: crate::transfer::Importing,
     /// Why the last save of the download list failed (told once per reason).
@@ -1941,6 +1971,9 @@ impl App {
         // The zoom main.rs started at (View → Interface size, #262).
         let zoom = crate::scale::startup(loaded.settings.interface_size);
         let mut settings = loaded.settings;
+        if matches!(settings.theme.as_str(), "winui" | "swiftui") {
+            settings.theme = "classic".into();
+        }
         if settings.limiter_on_startup {
             settings.speed_limit_on = true;
         }
@@ -2188,9 +2221,19 @@ impl App {
             helper_started: HashMap::new(),
             helper_own: HashMap::new(),
             limit_restarts: Vec::new(),
+            history_dialog: None,
+            history_checked: None,
             find: None,
             last_find: None,
             notice: None,
+            overlay_alert: None,
+            priority_deferred: Vec::new(),
+            priority_capacity: 0,
+            session: DownloadSession::default(),
+            unseen_failed_badge: Default::default(),
+            last_main_focused: false,
+            last_main_minimized: false,
+            last_main_hidden: false,
             importing: Default::default(),
             save_failed: None,
             moving: Vec::new(),
@@ -2519,6 +2562,8 @@ impl App {
             },
             icon: file_icon(&it.file_name),
             queued: queued.contains(&it.id),
+            priority_tag: it.priority_tag,
+            priority: it.priority,
             has_torrent_stats: it.torrent.is_some(),
             cells: [
                 it.file_name.clone(),
@@ -2921,6 +2966,7 @@ impl App {
             self.queue_pick = Some((ids, dialogs::QueuePick::new(names)));
         } else {
             self.queues[0].items.extend(ids);
+            self.reorganize_queue_items(0);
         }
         self.dirty = true;
     }
@@ -3294,7 +3340,23 @@ impl App {
         let last = self.items.last().map(|i| i.id);
         let (window, tab) = name.split_once(':').unwrap_or((name, ""));
         match window {
+            "downloads" => {
+                self.view = match tab {
+                    "complete" => View::Finished(None),
+                    "active" | "failed" => View::Unfinished(None),
+                    _ => View::All,
+                };
+            }
             "addurl" => self.run(Cmd::AddUrl, None, ctx),
+            "torrent-file" => self.run(Cmd::OpenTorrentFile, None, ctx),
+            "manage-queue" => {
+                let q = self
+                    .queues
+                    .iter()
+                    .position(|q| q.running && !q.sync)
+                    .unwrap_or(0);
+                self.run(Cmd::EditQueue(q), None, ctx);
+            }
             // ODM_CRASH_TEST=1 only (crash.rs): the crash reports' own check.
             "crash-test" => crate::crash::test(tab),
             "batch" => self.run(Cmd::Batch, None, ctx),
@@ -3518,10 +3580,11 @@ impl App {
                 let (index, sub) = tab.split_once(':').unwrap_or((tab, ""));
                 let index = index.parse().unwrap_or(0);
                 self.open_menu = Some(index);
-                // menu:3:theme opens View → Theme (#45), menu:3:size View → Interface size (#262).
+                // menu:3:theme opens View → Window theme (#45), menu:3:color-theme View → Color theme, menu:3:size View → Interface size (#262).
                 let wanted = match sub {
                     "draw" => "Draw with",
-                    "theme" => "Theme",
+                    "theme" => "Window theme",
+                    "color-theme" => "Color theme",
                     "size" => "&Interface size",
                     _ => "",
                 };
@@ -3834,6 +3897,7 @@ impl App {
             self.number_at_start(id);
             if later {
                 self.queues[queue].items.push(id);
+                self.reorganize_queue_items(queue);
             } else {
                 self.start(id, true);
             }
@@ -4140,6 +4204,34 @@ impl App {
     /// Start or resume a download; `show` opens its progress dialog (IDM's default), unless
     /// Options → Downloads → Customize "Download progress" dialog turned it off (#1041).
     fn start(&mut self, id: u64, show: bool) {
+        // New direct starts must also respect an exclusive transfer.
+        if self.active_priority().is_some_and(|top| top != id)
+            && self.items.iter().any(|i| i.id == id && i.can_start())
+        {
+            if !self.priority_deferred.contains(&id) {
+                self.priority_deferred.push(id);
+            }
+            self.stopped_by_hand.remove(&id);
+            return;
+        }
+        self.start_job(id, show);
+        // Some helpers and proxy checks can fail synchronously, before a live job
+        // exists for poll() to observe. Include those failures in the same session.
+        if self
+            .items
+            .iter()
+            .any(|i| i.id == id && i.status == Status::Error && i.live.is_none())
+            && self.session.failed.insert(id)
+        {
+            self.session.items.insert(id);
+            self.unseen_failed_badge.insert(id);
+            self.complete_priority_tag(id);
+            let entry = self.failures.entry(id).or_insert((Instant::now(), 0));
+            *entry = (Instant::now(), entry.1 + 1);
+        }
+    }
+
+    fn start_job(&mut self, id: u64, show: bool) {
         if show
             && !self.headless
             && self
@@ -4152,6 +4244,9 @@ impl App {
         }
         let show = show && self.settings.show_progress;
         self.stopped_by_hand.remove(&id);
+        self.unseen_failed_badge.remove(&id);
+        self.session.failed.remove(&id);
+        self.session.completed.remove(&id);
         let rt = self.rt.clone();
         let Some(item) = self.item(id) else { return };
         // A finished gallery may start again: it fetches the files not there yet (#58).
@@ -4286,8 +4381,7 @@ impl App {
             // starting over would overwrite it, and that is only ever the user's choice. Nothing
             // to resume: from the start (a missing folder is made by the engine; a removed drive
             // is reported without touching the progress shown for the data on it).
-            let state = state_path(&item.dest);
-            Download::resume_or_start(state, request, opts, kept, item.downloaded)
+            Download::resume_at_destination(item.dest.clone(), request, opts, kept, item.downloaded)
         };
         item.note(if item.downloaded > 0 || (resumes && !fresh) {
             // i18n: event log entry, past tense: the download resumed (just now)
@@ -4301,6 +4395,10 @@ impl App {
         item.error = None;
         item.snap = None;
         item.last_try = Some(model::now_stamp());
+        self.session.items.insert(id);
+        if self.session.items.len() >= 2 {
+            self.session.multi = true;
+        }
         self.dirty = true;
         if show && !self.progress.iter().any(|p| p.id == id) {
             self.progress.push(Progress::new(id, &self.settings));
@@ -4443,12 +4541,14 @@ impl App {
     fn stop_by_hand(&mut self, id: u64) {
         self.halt(id);
         self.stopped_by_hand.insert(id);
+        self.complete_priority_tag(id);
     }
 
     /// Stop, and not start again by itself for a network adapter, a speed limit or the
     /// download limit (#1164): the user's Stop, Stop All and a queue's stop.
     fn halt(&mut self, id: u64) {
         self.stop(id);
+        self.priority_deferred.retain(|x| *x != id);
         self.adapter_paused.retain(|x| *x != id);
         self.limit_restarts.retain(|x| *x != id);
         if let Some(at) = self.quota.held.iter().position(|x| *x == id) {
@@ -4468,6 +4568,7 @@ impl App {
     /// to start (videoplace.rs).
     fn restarts_pending(&self) -> Vec<u64> {
         let mut ids = self.adapter_paused.clone();
+        ids.extend(&self.priority_deferred);
         ids.extend(&self.limit_restarts);
         ids.extend(&self.quota.held);
         ids.extend(self.video_places.waiting_ids());
@@ -4486,6 +4587,12 @@ impl App {
     /// A running queue's downloads stop with it (not by hand), so starting it again, or its
     /// schedule, goes on with them.
     fn stop_all(&mut self) {
+        for i in &mut self.items {
+            if i.priority_tag.take().is_some() || i.priority != model::Priority::Low {
+                i.priority = model::Priority::Low;
+                self.dirty = true;
+            }
+        }
         let live = self.items.iter().filter(|i| i.live.is_some()).map(|i| i.id);
         let (queues, ids) = stop_all_plan(&self.queues, live, self.restarts_pending());
         for q in queues {
@@ -4585,6 +4692,12 @@ impl App {
         for q in &mut self.queues {
             q.items.retain(|i| *i != id);
         }
+        self.priority_deferred.retain(|x| *x != id);
+        self.session.items.remove(&id);
+        self.session.completed.remove(&id);
+        self.session.failed.remove(&id);
+        self.unseen_failed_badge.remove(&id);
+        self.normalize_priority_tags();
         self.progress.retain(|p| p.id != id);
         self.selection.forget(id);
         self.dirty = true;
@@ -4612,6 +4725,33 @@ impl App {
             let ids: Vec<u64> = gone.into_iter().map(|i| i.id).collect();
             self.remove_downloads(&ids, files);
         }
+    }
+
+    fn prune_history(&mut self, expired: impl Fn(i64) -> bool) {
+        let ids:Vec<_>=self.items.iter().filter(|i| {
+            i.status==Status::Complete && i.live.is_none() && i.torrent_check.is_none()
+            && !self.extracts.extracting(i.id)
+            && !i.torrent.as_ref().is_some_and(|t| self.settings.torrent_keep_sharing || self.torrent_host.busy(&t.hash))
+            // Older records only have the event log. Never guess from the date added.
+            && i.completed_at.or_else(||i.log.last().map(|e|e.0)).is_some_and(&expired)
+        }).map(|i|i.id).collect();
+        if !ids.is_empty() {
+            self.remove_downloads(&ids, false);
+        }
+    }
+
+    fn history_tick(&mut self) {
+        let days = self.settings.history_days;
+        if days == 0
+            || self
+                .history_checked
+                .is_some_and(|t| t.elapsed().as_secs() < 3600)
+        {
+            return;
+        }
+        self.history_checked = Some(Instant::now());
+        let cutoff = chrono::Utc::now().timestamp() - i64::from(days) * 86400;
+        self.prune_history(|at| at <= cutoff);
     }
 
     fn delete_completed(&mut self) {
@@ -4663,6 +4803,55 @@ impl App {
         let for_files = rate.map(|cap| share(cap, torrents));
         if self.global.get() != for_files {
             self.global.set(for_files);
+        }
+        self.share_priority_bandwidth(rate);
+    }
+
+    /// Reserve two shares for each Normal transfer. With no configured total,
+    /// use the peak measured during this overlap so throttling cannot feed back
+    /// into progressively smaller limits. Never raise a user limit.
+    fn share_priority_bandwidth(&mut self, global: Option<u64>) {
+        let mut normal = 0u64;
+        let mut low = 0u64;
+        let mut measured = 0.0;
+        for i in self.items.iter().filter(|i| i.live.is_some()) {
+            measured += i.rate();
+            match i.priority {
+                model::Priority::High => (),
+                model::Priority::Normal => normal += 1,
+                model::Priority::Low => low += 1,
+            }
+        }
+        let share = if normal > 0 && low > 0 {
+            self.priority_capacity = self.priority_capacity.max(measured as u64);
+            global
+                .or((self.priority_capacity >= 16384).then_some(self.priority_capacity))
+                .map(|rate| (rate / (2 * normal + low)).max(1))
+        } else {
+            self.priority_capacity = 0;
+            None
+        };
+        for item in &mut self.items {
+            let Some(live) = &mut item.live else { continue };
+            if live.priority_cap.is_none() && share.is_none() {
+                continue;
+            }
+            let current = live.dl.speed_limit();
+            let user = match live.priority_cap {
+                Some((original, last)) if current == Some(last) => original,
+                _ => current,
+            };
+            if item.priority == model::Priority::Low
+                && let Some(rate) = share
+            {
+                let limit = rate.min(user.unwrap_or(u64::MAX));
+                if current != Some(limit) {
+                    live.dl.set_speed_limit(Some(limit));
+                }
+                live.priority_cap = Some((user, limit));
+            } else if live.priority_cap.take().is_some() && current != user {
+                live.dl.set_speed_limit(user);
+            }
         }
     }
 
@@ -4719,18 +4908,437 @@ impl App {
         self.torrent_speed.0
     }
 
-    /// Progress of all running downloads together (bytes done / bytes in all), None when
-    /// nothing runs or no size is known. For the taskbar button's progress, which only Windows
-    /// has (macOS and Linux docks have no common way to show one).
+    /// Build one consistent snapshot for the preview, badge and Jump List. A file waiting
+    /// in a stopped queue or added for later does not belong to the current session.
+    fn taskbar_snapshot(
+        &mut self,
+    ) -> (
+        crate::win32::TaskbarState,
+        Option<crate::win32::JumpListBatch>,
+    ) {
+        use crate::win32::{JumpListBatch, TaskbarState};
+        let mut waiting: std::collections::HashSet<_> = self
+            .queues
+            .iter()
+            .filter(|q| q.running && !q.sync)
+            .flat_map(|q| q.items.iter().copied())
+            .collect();
+        waiting.extend(self.priority_deferred.iter().copied());
+        let mut downloading = 0;
+        let mut active = 0;
+        let mut done = 0u64;
+        let mut total = 0u64;
+        let mut known = 0u64;
+        let mut unknown = 0u64;
+        for item in &self.items {
+            let id = item.id;
+            let running = item.status == Status::Downloading;
+            let pending = waiting.contains(&id)
+                && !item.waits_for_address
+                && !self.stopped_by_hand.contains(&id)
+                && matches!(item.status, Status::Queued | Status::Stopped);
+            let complete = item.status == Status::Complete && self.session.completed.contains(&id);
+            if running || pending || self.video_places.waiting(id) {
+                active += 1;
+                downloading += u32::from(running);
+                self.session.items.insert(id);
+            } else if !complete {
+                continue;
+            }
+            let size =
+                item.size
+                    .filter(|&s| s > 0)
+                    .unwrap_or(if complete { item.downloaded } else { 0 });
+            if size > 0 {
+                known += 1;
+                total = total.saturating_add(size);
+                done = done.saturating_add(if complete {
+                    size
+                } else {
+                    item.downloaded.min(size)
+                });
+            } else if !complete {
+                unknown += 1;
+            }
+        }
+        if active == 0 {
+            self.session = DownloadSession::default();
+            return (TaskbarState::None, None);
+        }
+        self.session.multi |= self.session.items.len() >= 2;
+        let batch = self.session.multi.then_some(JumpListBatch {
+            downloaded: self.session.completed.len() as u32,
+            downloading,
+            failed: self.session.failed.len() as u32,
+        });
+        let state = if let Some(mean) = total.checked_div(known) {
+            total = total.saturating_add(unknown.saturating_mul(mean));
+            TaskbarState::Normal((done as f64 / total as f64 * 1000.0).round() as u32)
+        } else {
+            TaskbarState::Indeterminate
+        };
+        (state, batch)
+    }
+
+    /// Circular overlay badge for the pinned taskbar icon: red failed count until window
+    /// focus/restore, else charcoal completed count during an active multi-file session, else None.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn overall_progress(&self) -> Option<f64> {
-        let (done, total) = self
+    fn taskbar_badge(&self) -> Option<crate::win32::TaskbarBadge> {
+        use crate::win32::{BadgeColor, TaskbarBadge};
+        if !self.unseen_failed_badge.is_empty() {
+            return Some(TaskbarBadge {
+                count: self.unseen_failed_badge.len() as u32,
+                color: BadgeColor::Red,
+            });
+        }
+        if self.session.multi && !self.session.completed.is_empty() {
+            return Some(TaskbarBadge {
+                count: self.session.completed.len() as u32,
+                color: BadgeColor::Completed,
+            });
+        }
+        None
+    }
+
+    /// Synchronize session tracking, auto-clear failed badges on focus/restore, and update the
+    /// taskbar progress bar, overlay badge, and Windows Jump List.
+    #[cfg(windows)]
+    fn sync_taskbar_and_jump_list(&mut self, ctx: &egui::Context) {
+        let (focused, minimized) = crate::win32::main_window_focus_state();
+        let hidden = self.hidden;
+        let _ = ctx;
+        if (!self.last_main_focused && focused)
+            || (self.last_main_minimized && !minimized)
+            || (self.last_main_hidden && !hidden)
+        {
+            self.unseen_failed_badge.clear();
+        }
+        self.last_main_focused = focused;
+        self.last_main_minimized = minimized;
+        self.last_main_hidden = hidden;
+
+        let (progress, batch) = self.taskbar_snapshot();
+        crate::win32::taskbar_progress_state(crate::MAIN_TITLE, progress);
+        crate::win32::set_taskbar_badge(crate::MAIN_TITLE, self.taskbar_badge());
+        crate::win32::update_jump_list(batch);
+    }
+
+    // ---- natural queue auto-ordering & priority tagging (1..=9) ----------------------------
+
+    fn reorganize_queue_items(&mut self, q: usize) {
+        if q >= self.queues.len() || self.queues[q].sync {
+            return;
+        }
+        let items_ref: HashMap<_, _> = self.items.iter().map(|i| (i.id, i)).collect();
+        let before = self.queues[q].items.clone();
+        crate::order::reorganize_queue(&mut self.queues[q].items, |id| {
+            items_ref
+                .get(&id)
+                .map(|i| (i.file_name.clone(), i.priority_tag))
+        });
+        // Stable sort preserves numbered and natural ordering within each level.
+        self.queues[q].items.sort_by_key(|id| {
+            std::cmp::Reverse(items_ref.get(id).map(|i| i.priority).unwrap_or_default())
+        });
+        if self.queues[q].items != before {
+            self.dirty = true;
+        }
+    }
+
+    fn reorganize_all_download_queues(&mut self) {
+        for q in 0..self.queues.len() {
+            if !self.queues[q].sync {
+                self.reorganize_queue_items(q);
+            }
+        }
+    }
+
+    fn in_download_queue(&self, id: u64) -> bool {
+        self.queues.iter().any(|q| !q.sync && q.items.contains(&id))
+    }
+
+    // A saved tag in a stopped queue must never start that queue or block another.
+    fn active_priority(&self) -> Option<u64> {
+        self.items
+            .iter()
+            .filter(|i| i.priority == model::Priority::High && i.status != Status::Complete)
+            .filter(|i| {
+                i.live.is_some()
+                    || self.priority_deferred.contains(&i.id)
+                    || self.queues.iter().any(|q| {
+                        q.running
+                            && !q.sync
+                            && q.items.contains(&i.id)
+                            && !i.waits_for_address
+                            && !self.stopped_by_hand.contains(&i.id)
+                    })
+            })
+            .min_by_key(|i| (i.priority_tag.unwrap_or(10), i.id))
+            .map(|i| i.id)
+    }
+
+    fn priority_pool_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| {
+                i.status != Status::Complete
+                    && (i.live.is_some()
+                        || i.status == Status::Queued
+                        || self.in_download_queue(i.id)
+                        || self.priority_deferred.contains(&i.id))
+            })
+            .count()
+    }
+
+    /// Ensure remaining priority tags on unfinished items are strictly contiguous `1..=k` (max 9).
+    fn normalize_priority_tags(&mut self) {
+        let mut tagged: Vec<(u8, u64)> = self
             .items
             .iter()
-            .filter(|i| i.live.is_some())
-            .filter_map(|i| i.size.map(|s| (i.downloaded, s)))
-            .fold((0u64, 0u64), |(d, t), (di, si)| (d + di.min(si), t + si));
-        (total > 0).then(|| done as f64 / total as f64)
+            .filter_map(|i| {
+                if i.status == Status::Complete {
+                    None
+                } else {
+                    i.priority_tag.map(|t| (t, i.id))
+                }
+            })
+            .collect();
+        tagged.sort_by_key(|&(t, id)| (t, id));
+        for (idx, (_, id)) in tagged.into_iter().enumerate() {
+            let new_tag = if idx < 9 { Some((idx + 1) as u8) } else { None };
+            if let Some(item) = self.items.iter_mut().find(|i| i.id == id)
+                && item.priority_tag != new_tag
+            {
+                item.priority_tag = new_tag;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Assign priority tag `tag` (1..=9) to download `id`, validating queue size and strict
+    /// sequential ordering (`n` must be tagged before `n + 1`).
+    fn set_priority_tag(&mut self, id: u64, tag: u8) {
+        if !(1..=9).contains(&tag) {
+            self.overlay_alert = Some((
+                crate::i18n::t("Invalid priority order").to_owned(),
+                crate::i18n::t("Choose a priority from 1 to 9.").to_owned(),
+            ));
+            return;
+        }
+        let Some(status) = self.items.iter().find(|i| i.id == id).map(|i| i.status) else {
+            return;
+        };
+        if status == Status::Complete {
+            return;
+        }
+        if self.priority_pool_count() <= 1
+            || !(matches!(status, Status::Downloading | Status::Queued)
+                || self.in_download_queue(id)
+                || self.priority_deferred.contains(&id))
+        {
+            self.overlay_alert = Some((
+                // i18n: title of overlay warning when priority tagging is unavailable
+                crate::i18n::t("Priority tagging unavailable").to_owned(),
+                // i18n: message explaining why priority tagging cannot be used for a single download
+                crate::i18n::t(
+                    "Priority tagging is only available when multiple files are downloading or queued.",
+                )
+                .to_owned(),
+            ));
+            return;
+        }
+        let mut ordered: Vec<_> = self
+            .items
+            .iter()
+            .filter(|i| i.id != id && i.status != Status::Complete)
+            .filter_map(|i| i.priority_tag.map(|n| (n, i.id)))
+            .collect();
+        ordered.sort_unstable();
+        let missing = ordered.len() + 1;
+        if usize::from(tag) > missing {
+            self.overlay_alert = Some((
+                crate::i18n::t("Invalid priority order").to_owned(),
+                crate::i18n::fmt(
+                    crate::i18n::t("Tag {missing} must be assigned before assigning tag {tag}."),
+                    &[("missing", &missing.to_string()), ("tag", &tag.to_string())],
+                ),
+            ));
+            return;
+        }
+        ordered.insert(usize::from(tag - 1), (tag, id));
+        for (idx, (_, member)) in ordered.into_iter().enumerate() {
+            if let Some(i) = self.item(member) {
+                i.priority_tag = (idx < 9).then_some((idx + 1) as u8);
+            }
+        }
+        self.reorganize_all_download_queues();
+        self.dirty = true;
+        self.enforce_priority_order();
+    }
+
+    fn set_priority(&mut self, id: u64, level: model::Priority) {
+        let Some(item) = self.item(id) else { return };
+        if item.status == Status::Complete {
+            return;
+        }
+        item.priority = level;
+        self.dirty = true;
+        self.reorganize_all_download_queues();
+        self.enforce_priority_order();
+    }
+
+    fn clear_priority_tag(&mut self, id: u64) {
+        if let Some(item) = self.item(id) {
+            item.priority_tag = None;
+        }
+        self.normalize_priority_tags();
+        self.reorganize_all_download_queues();
+        self.dirty = true;
+        self.enforce_priority_order();
+    }
+
+    /// Clear `id`'s priority tag (on completion, error, manual stop, or explicit clear), shift
+    /// all higher tags down by 1 (`2 -> 1`, `3 -> 2`, ...), and enforce the new priority order.
+    fn complete_priority_tag(&mut self, id: u64) {
+        let Some(item) = self.item(id) else { return };
+        if item.priority_tag.take().is_none() && item.priority == model::Priority::Low {
+            return;
+        }
+        item.priority = model::Priority::Low;
+        self.normalize_priority_tags();
+        self.reorganize_all_download_queues();
+        self.dirty = true;
+        self.enforce_priority_order();
+    }
+
+    /// Only High runs exclusively. Queues restart their own members when it finishes.
+    fn enforce_priority_order(&mut self) {
+        if let Some(top) = self.active_priority() {
+            let running_q_ids: std::collections::HashSet<u64> = self
+                .queues
+                .iter()
+                .filter(|q| q.running && !q.sync)
+                .flat_map(|q| q.items.iter().copied())
+                .collect();
+            let others_live: Vec<u64> = self
+                .items
+                .iter()
+                .filter(|i| i.id != top && i.live.is_some())
+                .map(|i| i.id)
+                .collect();
+            for other_id in others_live {
+                self.stop(other_id);
+                if !running_q_ids.contains(&other_id) && !self.priority_deferred.contains(&other_id)
+                {
+                    self.priority_deferred.push(other_id);
+                }
+            }
+        } else {
+            // When promotion or retagging changes a full queue, free only the
+            // displaced slots. Do not disturb unrelated direct downloads.
+            let members = self.members(Instant::now());
+            let mut displaced = Vec::new();
+            for q in self.queues.iter().filter(|q| q.running && !q.sync) {
+                for &id in q
+                    .items
+                    .iter()
+                    .filter(|&&id| {
+                        matches!(member_in(&members, id), Member::Waiting | Member::Running)
+                    })
+                    .skip(q.files_at_once.max(1) as usize)
+                {
+                    if member_in(&members, id) == Member::Running {
+                        displaced.push(id);
+                    }
+                }
+            }
+            for id in displaced {
+                self.stop(id);
+            }
+        }
+        self.resume_deferred();
+    }
+
+    // Cancellation is asynchronous. Keep a deferred item until its old job has exited.
+    fn resume_deferred(&mut self) {
+        if self.priority_deferred.is_empty() {
+            return;
+        }
+        let top = self.active_priority();
+        for id in std::mem::take(&mut self.priority_deferred) {
+            let Some(item) = self.items.iter().find(|i| i.id == id) else {
+                continue;
+            };
+            if matches!(item.status, Status::Complete | Status::Error) {
+                continue;
+            }
+            if item.live.is_some() || top.is_some_and(|t| t != id) {
+                self.priority_deferred.push(id);
+            } else if item.can_start() {
+                self.start(id, false);
+            }
+        }
+    }
+
+    fn priority_entries(level: model::Priority) -> Vec<MenuEntry<Cmd>> {
+        [
+            (crate::i18n::mark("High"), model::Priority::High),
+            (crate::i18n::mark("Normal"), model::Priority::Normal),
+            (crate::i18n::mark("Low"), model::Priority::Low),
+        ]
+        .into_iter()
+        .map(|(label, value)| {
+            MenuEntry::Radio(label, Cmd::SetPriority(value), true, value == level)
+        })
+        .collect()
+    }
+
+    fn tag_entries(&self, id: u64, include_priority: bool) -> Vec<MenuEntry<Cmd>> {
+        let current = self
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .and_then(|i| i.priority_tag);
+        let mut entries = Vec::new();
+        if include_priority {
+            let level = self
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| i.priority)
+                .unwrap_or_default();
+            entries.push(MenuEntry::Sub(
+                crate::i18n::mark("Priority"),
+                true,
+                Self::priority_entries(level),
+            ));
+        }
+        if include_priority {
+            entries.push(MenuEntry::Sep);
+        }
+        let last = self
+            .items
+            .iter()
+            .filter(|i| i.id != id && i.status != Status::Complete && i.priority_tag.is_some())
+            .count()
+            + 1;
+        entries.extend((1u8..=9).map(|n| {
+            MenuEntry::Position(
+                crate::chrome::label(&n.to_string()),
+                Cmd::SetPriorityTag(n),
+                usize::from(n) <= last,
+                current == Some(n),
+            )
+        }));
+        entries.push(MenuEntry::Sep);
+        // i18n: priority tag menu: remove the assigned number tag from a download
+        entries.push(MenuEntry::Item(
+            "Clear tag",
+            Cmd::ClearPriorityTag,
+            current.is_some(),
+            false,
+        ));
+        entries
     }
 
     /// The main window into the tray: downloads, queues and schedules go on. Wayland can't hide a
@@ -6226,9 +6834,7 @@ impl App {
             if let Some(item) = self.items.last_mut() {
                 item.video = Some(model::VideoSpec {
                     cookie_policy: item.context.video_cookies.clone(),
-                    ytdlp: odm_tools::preferences::Preferences::read()
-                        .profile(false)
-                        .ok(),
+                    ytdlp: add.profile.clone(),
                     selector: add.selector.clone(),
                     subs: Default::default(),
                     parts: Vec::new(),
@@ -6738,6 +7344,10 @@ impl App {
         item.status = Status::Downloading;
         item.error = None;
         item.last_try = Some(model::now_stamp());
+        self.session.items.insert(id);
+        if self.session.items.len() >= 2 {
+            self.session.multi = true;
+        }
         self.dirty = true;
         if show && !self.progress.iter().any(|p| p.id == id) {
             self.progress.push(Progress::new(id, &self.settings));
@@ -6919,6 +7529,10 @@ impl App {
         item.status = Status::Downloading;
         item.error = None;
         item.last_try = Some(model::now_stamp());
+        self.session.items.insert(id);
+        if self.session.items.len() >= 2 {
+            self.session.multi = true;
+        }
         self.dirty = true;
         if show && !self.progress.iter().any(|p| p.id == id) {
             self.progress.push(Progress::new(id, &self.settings));
@@ -7962,6 +8576,8 @@ impl App {
         for id in &self.queues[q].items {
             self.stopped_by_hand.remove(id);
         }
+        self.reorganize_queue_items(q);
+        self.enforce_priority_order();
         self.tick_queues();
     }
 
@@ -8031,13 +8647,27 @@ impl App {
             }
         }
         let now = Instant::now();
+        self.resume_deferred();
+        let top_tagged = self.active_priority();
         for q in 0..self.queues.len() {
             if !self.queues[q].running {
                 continue;
             }
             // Each download's standing, looked up once (a linear search per queued id before).
             let members = self.members(now);
-            let starts = queue::to_start(&self.queues[q], |id| member_in(&members, id), now);
+            let starts = queue::to_start(
+                &self.queues[q],
+                |id| {
+                    if top_tagged.is_some_and(|top| top != id) {
+                        Member::Held
+                    } else {
+                        member_in(&members, id)
+                    }
+                },
+                now,
+            );
+            // Queue progress belongs to the manager. Even a minimized viewport creates
+            // a separate thumbnail, often before Windows has a frame to preview.
             for id in starts {
                 self.start(id, false);
             }
@@ -8252,14 +8882,18 @@ impl App {
             Cmd::Remove => self.ask_delete(many, false),
             Cmd::RemoveWithFiles => self.ask_delete(many, true),
             Cmd::Resume => {
+                let individual = many.len() == 1;
                 for id in many {
                     if self.item(id).is_some_and(|i| i.can_start()) {
-                        self.start(id, true);
+                        self.start(id, individual);
                     }
                 }
             }
             Cmd::StopAll => self.stop_all(),
             Cmd::DeleteCompleted => self.delete_completed(),
+            Cmd::HistoryCleanup => {
+                self.history_dialog = Some(crate::history::Dialog::new(self.settings.history_days))
+            }
             Cmd::StartQueue(q) => self.start_queue(q),
             Cmd::StopQueue(q) => self.stop_queue(q),
             Cmd::Browse(c) => {
@@ -8301,6 +8935,7 @@ impl App {
                         }
                     }
                 }
+                self.reorganize_queue_items(q);
                 self.dirty = true;
             }
             Cmd::RemoveFromQueue => {
@@ -8311,15 +8946,26 @@ impl App {
                 }
                 self.dirty = true;
             }
-            Cmd::ToggleDarkMode => {
-                self.settings.dark_mode_support = !self.settings.dark_mode_support;
-                self.theme_checked = None;
-                self.dirty = true;
+            Cmd::SetPriority(level) => {
+                if let Some(id) = target {
+                    self.set_priority(id, level);
+                }
             }
-            Cmd::ToggleAlwaysDark => {
-                self.settings.always_dark = !self.settings.always_dark;
+            Cmd::SetPriorityTag(tag) => {
+                if let Some(id) = target.or_else(|| self.selection.one()) {
+                    self.set_priority_tag(id, tag);
+                }
+            }
+            Cmd::ClearPriorityTag => {
+                if let Some(id) = target.or_else(|| self.selection.one()) {
+                    self.clear_priority_tag(id);
+                }
+            }
+            Cmd::ColorTheme(theme) => {
+                self.settings.set_color_theme(theme);
                 self.theme_checked = None;
                 self.dirty = true;
+                ctx.request_repaint();
             }
             Cmd::Theme(id) => {
                 self.settings.theme = id.to_owned();
@@ -8838,10 +9484,15 @@ impl App {
         }
         let mut finished = Vec::new();
         let mut failed = Vec::new();
+        let mut name_changed = false;
         let mut any_live = false;
         for i in &mut self.items {
+            let old_name = i.file_name.clone();
             if i.poll() {
                 self.dirty = true;
+                if i.file_name != old_name {
+                    name_changed = true;
+                }
                 match i.status {
                     Status::Complete => {
                         // Downloaded again: its file is where ODM saved it.
@@ -8853,6 +9504,9 @@ impl App {
                 }
             }
             any_live |= i.live.is_some();
+        }
+        if name_changed {
+            self.reorganize_all_download_queues();
         }
         let now = Instant::now();
         self.check_limits(now);
@@ -8877,6 +9531,10 @@ impl App {
             }
         }
         for id in failed {
+            self.session.items.insert(id);
+            self.session.failed.insert(id);
+            self.unseen_failed_badge.insert(id);
+            self.complete_priority_tag(id);
             if !self.headless && self.item(id).is_some_and(|i| i.waits_for_address) {
                 self.ask_new_address(id);
                 continue;
@@ -8888,6 +9546,14 @@ impl App {
             }
         }
         for id in &finished {
+            self.session.items.insert(*id);
+            if let Some(item) = self.item(*id) {
+                item.completed_at = Some(chrono::Utc::now().timestamp());
+            }
+            self.session.completed.insert(*id);
+            self.session.failed.remove(id);
+            self.unseen_failed_badge.remove(id);
+            self.complete_priority_tag(*id);
             self.release_link(*id);
             self.preview_enabled.remove(id);
             self.preview_pending.remove(id);
@@ -9297,6 +9963,12 @@ impl App {
                     self.items.iter().any(|i| i.status == Status::Complete),
                     false,
                 ),
+                I(
+                    "Automatically delete history…",
+                    Cmd::HistoryCleanup,
+                    true,
+                    self.settings.history_days > 0,
+                ),
                 Sep,
                 I("Find (Ctrl-F)", Cmd::Find, true, false),
                 I("Find Next (F3)", Cmd::FindNext, true, false),
@@ -9351,20 +10023,8 @@ impl App {
                 ),
                 Sub("&Tray icon", false, vec![]),
                 off("C&ustomize URL List..."),
-                I(
-                    "Dark Mode support",
-                    Cmd::ToggleDarkMode,
-                    true,
-                    self.settings.dark_mode_support,
-                ),
-                // ODM's (#60): dark whatever the system says (a desktop that reports nothing).
-                I(
-                    // i18n: View menu: a check item; dark mode on, whatever the system's setting
-                    "Always dark",
-                    Cmd::ToggleAlwaysDark,
-                    true,
-                    self.settings.always_dark,
-                ),
+                self.color_theme_menu(),
+                self.theme_menu(),
                 // i18n: noun: the list's font (submenu)
                 Sub("Font", false, vec![]),
                 Sep,
@@ -9382,32 +10042,65 @@ impl App {
                 I("&About Orbit Download Manager", Cmd::About, true, false),
             ],
         };
-        // View → Theme (ODM's, #45), after Always dark; then Draw with (#89, #206), where wgpu is
-        // built (Windows, Linux, macOS: renderer.rs).
+        // View → Interface size, Text (Windows), Draw with (gpu), Window system (Linux).
         if let Some(at) = menu
             .iter()
-            .position(|e| matches!(e, I(_, Cmd::ToggleAlwaysDark, ..)))
+            .position(|e| matches!(e, Sub("Window theme", ..)))
         {
-            menu.insert(at + 1, self.theme_menu());
-            menu.insert(at + 2, self.interface_size_menu());
+            menu.insert(at + 1, self.interface_size_menu());
             #[cfg(windows)]
-            menu.insert(at + 3, self.text_menu());
+            menu.insert(at + 2, self.text_menu());
             #[cfg(gpu)]
             menu.insert(
-                at + if cfg!(windows) { 4 } else { 3 },
+                at + if cfg!(windows) { 3 } else { 2 },
                 self.draw_with_menu(),
             );
             // Linux, a Wayland session that runs XWayland too: after Draw with (#624).
             #[cfg(target_os = "linux")]
             if crate::unix::window_system().both {
-                menu.insert(at + 4, self.window_system_menu());
+                menu.insert(at + 3, self.window_system_menu());
             }
         }
         menu
     }
 
-    /// View → Theme (#45): the built-in themes, the theme files in the themes folder, and a way
-    /// to that folder. Picked, a theme applies at once.
+    /// View → Color theme: Auto (follows system), Dark, or Light.
+    fn color_theme_menu(&self) -> MenuEntry<Cmd> {
+        use crate::settings::ColorTheme;
+        use MenuEntry::{Radio, Sub};
+        let active = self.settings.resolved_color_theme();
+        Sub(
+            // i18n: View menu: submenu choosing the color theme (Auto, Dark, Light)
+            "Color theme",
+            true,
+            vec![
+                // i18n: View → Color theme: follow the operating system's light/dark setting
+                Radio(
+                    "Auto",
+                    Cmd::ColorTheme(ColorTheme::Auto),
+                    true,
+                    active == ColorTheme::Auto,
+                ),
+                // i18n: View → Color theme: force dark mode
+                Radio(
+                    "Dark",
+                    Cmd::ColorTheme(ColorTheme::Dark),
+                    true,
+                    active == ColorTheme::Dark,
+                ),
+                // i18n: View → Color theme: force light mode
+                Radio(
+                    "Light",
+                    Cmd::ColorTheme(ColorTheme::Light),
+                    true,
+                    active == ColorTheme::Light,
+                ),
+            ],
+        )
+    }
+
+    /// View → Window theme (#45): the built-in themes, the theme files in the themes folder, and
+    /// a way to that folder. Picked, a theme applies at once.
     fn theme_menu(&self) -> MenuEntry<Cmd> {
         use MenuEntry::{Item as I, Radio, Sep, Sub};
         let chosen = self.settings.theme.as_str();
@@ -9440,8 +10133,6 @@ impl App {
         items.push(Radio("Aqua", Cmd::Theme("aqua"), true, on("aqua")));
         // i18n: View → Theme: a style theme's name (a white canvas, emerald fills, 6-point corners), a name: keep "Emerald" as written
         items.push(Radio("Emerald", Cmd::Theme("emerald"), true, on("emerald")));
-        items.push(Radio("WinUI", Cmd::Theme("winui"), true, on("winui")));
-        items.push(Radio("SwiftUI", Cmd::Theme("swiftui"), true, on("swiftui")));
         let wal = crate::themefile::PYWAL;
         for e in self.theme_list.iter().filter(|e| e.path.is_some()) {
             if !files {
@@ -9463,8 +10154,8 @@ impl App {
         items.push(I("Add a theme file…", Cmd::AddThemeFile, true, false));
         // i18n: View → Theme: opens the folder where theme files go (TOML or JSON)
         items.push(I("Open themes folder", Cmd::OpenThemesFolder, true, false));
-        // i18n: View menu: submenu choosing ODM's look (colours, sizes, icons): Classic, Native…
-        Sub("Theme", true, items)
+        // i18n: View menu: submenu choosing ODM's window look (colours, sizes, icons): Classic, Native…
+        Sub("Window theme", true, items)
     }
 
     /// View → Interface size (#262): every window larger, as a browser zooms (Ctrl + / Ctrl − /
@@ -9835,6 +10526,7 @@ impl App {
                 None,
             ),
             Popup::Node(node) => (self.node_entries(node), None),
+            Popup::Tag(id) => (self.tag_entries(id, true), Some(id)),
             Popup::DropTarget => (
                 vec![
                     MenuEntry::Item("Show Orbit Download Manager", Cmd::ShowMain, true, false),
@@ -9983,6 +10675,18 @@ impl App {
                 targets,
             ),
             I("Delete from queue", Cmd::RemoveFromQueue, in_queue, false),
+            Sep,
+            Sub(
+                "Priority",
+                sel && !done,
+                it.map_or_else(Vec::new, |i| Self::priority_entries(i.priority)),
+            ),
+            // i18n: right-click menu: priority tag submenu (1..9)
+            Sub(
+                "Priority tag",
+                sel && !done,
+                it.map_or_else(Vec::new, |i| self.tag_entries(i.id, false)),
+            ),
             Sep,
             Sub(
                 "On Double click",
@@ -10848,6 +11552,16 @@ impl App {
         if let Some(i) = r.alt_open {
             self.open_item(ids[i]);
         }
+        if let Some((i, pos)) = r.queue_clicked {
+            let id = ids[i];
+            if self
+                .items
+                .iter()
+                .any(|it| it.id == id && it.status != Status::Complete)
+            {
+                self.open_popup(Popup::Tag(id), pos);
+            }
+        }
         if let Some((i, pos)) = r.file_menu {
             let id = ids[i];
             if !self.selection.contains(id) {
@@ -11013,10 +11727,94 @@ impl App {
                 chosen = Some((Cmd::RemoveWithFiles, None));
             } else if del {
                 chosen = Some((Cmd::Remove, None));
+            } else if self.overlay_alert.is_none() && self.selection.one().is_some() {
+                use egui::Key::*;
+                let keys = [Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+                if let Some(n) = ctx.input_mut(|i| {
+                    keys.iter()
+                        .position(|&k| i.consume_key(egui::Modifiers::NONE, k))
+                }) {
+                    chosen = Some((Cmd::SetPriorityTag(n as u8), None));
+                }
             }
         }
         if let Some((c, target)) = chosen {
             self.run(c, target, &ctx);
+        }
+        // Modal in-window overlay alert popup (priority tagging validation errors).
+        if let Some((title, msg)) = self.overlay_alert.clone() {
+            let win_rect = ctx.content_rect();
+            let mut dismiss = false;
+            egui::Area::new(egui::Id::unique("priority-overlay"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(win_rect.min)
+                .show(&ctx, |ui| {
+                    let (resp, p) = ui.allocate_painter(win_rect.size(), egui::Sense::click());
+                    let _ = resp;
+                    p.rect_filled(win_rect, 0.0, egui::Color32::from_black_alpha(120));
+                    let card_w = 360.0f32.min((win_rect.width() - 32.0).max(240.0));
+                    let card_h = 180.0f32;
+                    let card =
+                        egui::Rect::from_center_size(win_rect.center(), egui::vec2(card_w, card_h));
+                    p.rect_filled(card, 6.0, winui::BG());
+                    p.rect_stroke(
+                        card,
+                        6.0,
+                        egui::Stroke::new(1.0, crate::theme::colors().list_frame),
+                        egui::StrokeKind::Inside,
+                    );
+                    // Amber warning badge circle.
+                    let badge_c = egui::pos2(card.left() + 30.0, card.top() + 34.0);
+                    p.circle_filled(badge_c, 12.0, egui::Color32::from_rgb(0xD9, 0x77, 0x06));
+                    p.text(
+                        badge_c,
+                        egui::Align2::CENTER_CENTER,
+                        "!",
+                        egui::FontId::proportional(15.0),
+                        egui::Color32::WHITE,
+                    );
+                    p.text(
+                        egui::pos2(card.left() + 52.0, card.top() + 34.0),
+                        egui::Align2::LEFT_CENTER,
+                        &title,
+                        egui::FontId::proportional(14.0),
+                        winui::TEXT(),
+                    );
+                    winui::paragraph(
+                        &p,
+                        card.left() + 20.0,
+                        card.top() + 62.0,
+                        &msg,
+                        winui::MUTED(),
+                        card.right() - 20.0,
+                        16.0,
+                    );
+                    let btn = egui::Rect::from_min_size(
+                        egui::pos2(card.right() - 96.0, card.bottom() - 40.0),
+                        egui::vec2(76.0, 24.0),
+                    );
+                    if winui::button(
+                        ui,
+                        btn,
+                        // i18n: button to close the priority tagging warning overlay popup
+                        "Exit",
+                        winui::ButtonKind::Default,
+                        false,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        dismiss = true;
+                    }
+                });
+            if dismiss
+                || ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                })
+            {
+                self.overlay_alert = None;
+            }
         }
     }
 
@@ -12054,6 +12852,7 @@ impl App {
             });
         }
         self.dirty = true;
+        self.reorganize_queue_items(0);
         // Start runs the main queue (its files at once, as Options → Queue sets).
         if start && !added.is_empty() {
             self.start_queue(0);
@@ -12477,8 +13276,12 @@ impl App {
                                 self.queues[q].items.push(id);
                             }
                         }
+                        self.reorganize_queue_items(q);
                         if start {
                             self.start_queue(q);
+                            if !self.headless {
+                                self.show_window(ctx);
+                            }
                         }
                         self.dirty = true;
                     }
@@ -12493,6 +13296,9 @@ impl App {
                 Outcome::Done((start, packages)) => {
                     self.grabber = None;
                     self.add_grabbed(start, packages);
+                    if start && !self.headless {
+                        self.show_window(ctx);
+                    }
                 }
             }
         }
@@ -12740,6 +13546,25 @@ impl App {
                 ));
                 item.checksum = Some(h);
                 self.dirty = true;
+            }
+        }
+        if let Some(d) = &mut self.history_dialog {
+            match d.show(ctx) {
+                Outcome::Open => {}
+                Outcome::Closed => self.history_dialog = None,
+                Outcome::Done(choice) => {
+                    self.history_dialog = None;
+                    match choice {
+                        crate::history::Choice::Days(days) => {
+                            self.settings.history_days = days;
+                            self.dirty = true;
+                            self.history_checked = None;
+                        }
+                        crate::history::Choice::Before(date) => self.prune_history(|at| {
+                            crate::clock::local_at(at).is_some_and(|t| t.date_naive() < date)
+                        }),
+                    }
+                }
             }
         }
         if let Some(f) = &mut self.find {
@@ -13041,6 +13866,9 @@ impl App {
                 Outcome::Done(added) => {
                     self.batch = None;
                     self.add_batch(added);
+                    if !self.headless {
+                        self.show_window(ctx);
+                    }
                 }
             }
         }
@@ -13494,6 +14322,7 @@ impl App {
         // the notification area, no other window open) is felt by nobody (#1126).
         crate::crash::hidden(self.hidden && ctx.input(|i| i.raw.viewports.len() <= 1));
         crate::crash::armed();
+        self.history_tick();
         crate::crash::step(crate::crash::Step::Commands);
         let mut handled = false;
         // A command that may open a window (not a question answered at once).
@@ -13562,11 +14391,11 @@ impl App {
             self.watch_clipboard(ctx);
             crate::crash::step(crate::crash::Step::Tray);
             self.tray(ctx);
-            // The taskbar button's green bar: everything running, as one.
+            // Taskbar progress, overlay badge (charcoal/red), and Windows Jump List.
             #[cfg(windows)]
             {
                 crate::crash::step(crate::crash::Step::Taskbar);
-                crate::win32::taskbar_progress(crate::MAIN_TITLE, self.overall_progress());
+                self.sync_taskbar_and_jump_list(ctx);
                 for window in &mut self.progress {
                     window.update_taskbar(self.items.iter().find(|item| item.id == window.id));
                 }
@@ -13649,11 +14478,7 @@ impl App {
                 self.theme_files_seen = *seen;
                 self.theme_list = found.list.clone();
             }
-            let changed = crate::theme::update(
-                self.settings.dark_mode_support,
-                self.settings.always_dark,
-                &ctx,
-            );
+            let changed = crate::theme::update(self.settings.resolved_color_theme(), &ctx);
             // Native follows the system's accent and contrast as they change, a theme made from
             // pywal's colours the colours `wal` writes for each new wallpaper.
             let changed = if crate::theme::follow_system(&ctx)
@@ -13854,6 +14679,11 @@ impl App {
         self.extracts.stop();
         // No wake for a queue ODM won't be there to start (Linux's alarm would outlive it).
         self.wake.clear();
+        #[cfg(windows)]
+        {
+            crate::win32::update_jump_list(None);
+            crate::win32::set_taskbar_badge(crate::MAIN_TITLE, None);
+        }
         self.keep_unseen();
         let until = saves_by(began, deadline);
         let unsaved = self.wait_stopped(&stopping, until);
@@ -15048,16 +15878,18 @@ mod duplicate_tests {
         assert!(replaced_files(&[running], 1, true).is_none());
         // #342: finished, its file gone.
         let gone = video_row(1, d, "Clip.mp4", Status::Complete);
+        let mut expected = vec![
+            state_path(&gone.dest),
+            odm_engine::naming::part_path(&gone.dest),
+        ];
+        if let Some(cache) = model::mega_cache_dir() {
+            let base = odm_engine::mega::cache_base(&gone.url, &gone.dest, Some(&cache));
+            expected.extend([state_path(&base), odm_engine::naming::part_path(&base)]);
+        }
+        expected.push(gone.dest.clone());
         let files = replaced_files(&[gone], 1, false).unwrap();
         assert!(names(&files).is_empty(), "{:?}", names(&files));
-        assert_eq!(
-            files,
-            [
-                state_path(&d.join("Clip.mp4")),
-                odm_engine::naming::part_path(&d.join("Clip.mp4")),
-                d.join("Clip.mp4"),
-            ]
-        );
+        assert_eq!(files, expected);
         assert!(replaced_files(&[], 1, true).is_none());
     }
 }
@@ -15632,7 +16464,9 @@ mod access_key_tests {
         let mut labels = Vec::new();
         for e in entries {
             match e {
-                MenuEntry::Item(l, ..) | MenuEntry::Radio(l, ..) => labels.push(*l),
+                MenuEntry::Item(l, ..) | MenuEntry::Radio(l, ..) | MenuEntry::Position(l, ..) => {
+                    labels.push(*l)
+                }
                 MenuEntry::Sub(l, _, children) => {
                     labels.push(*l);
                     levels(format!("{name} > {l}"), children, out);
@@ -15724,6 +16558,7 @@ mod access_key_tests {
             Popup::TorrentDrop,
             Popup::DropTarget,
             Popup::Item(None),
+            Popup::Tag(1),
         ];
         popups.extend([1, 2, 3].map(|id| Popup::Item(Some(id))));
         popups.extend(views.into_iter().map(Popup::Node));
@@ -16579,6 +17414,7 @@ mod start_disk_tests {
         std::fs::write(dir.path().join("Talk.mp4"), b"someone's").unwrap();
         let mut app = app_with(Vec::new());
         app.add_playlist(crate::playlistdlg::PlaylistAdd {
+            profile: None,
             entries: vec![
                 (address("watch?v=1"), "Talk".into()),
                 (address("watch?v=2"), "Talk".into()),
@@ -17058,5 +17894,270 @@ mod fresh_address_tests {
         );
         assert_eq!(get(&app, 1).url, old);
         assert!(get(&app, 1).private_window);
+    }
+
+    #[test]
+    fn queued_transfers_share_a_preview_and_direct_starts_keep_their_window() {
+        let rt = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let rows = (1..=5)
+            .map(|id| {
+                let name = format!("episode{id}.bin");
+                Item::new(
+                    id,
+                    format!("http://127.0.0.1:1/{name}").parse().unwrap(),
+                    dir.path().join(name),
+                    Category::General,
+                )
+            })
+            .collect();
+        let mut app = app_with(rt, rows);
+        app.settings.show_progress = true;
+        app.queues = vec![Queue::new("Main", false)];
+        app.queues[0].items = vec![4, 2, 3, 1];
+        app.queues[0].files_at_once = 3;
+        app.start_queue(0);
+        assert_eq!(app.queues[0].items, [1, 2, 3, 4]);
+        assert_eq!(app.taskbar_snapshot().1.unwrap().downloading, 3);
+        assert!(app.progress.is_empty());
+        for id in 1..=4 {
+            app.set_priority_tag(id, id as u8);
+        }
+        app.set_priority_tag(4, 1);
+        assert_eq!(app.queues[0].items, [4, 1, 2, 3]);
+        app.set_priority_tag(4, 4);
+        assert_eq!(app.queues[0].items, [1, 2, 3, 4]);
+        assert_eq!(app.active_priority(), None);
+        app.set_priority(2, model::Priority::Normal);
+        assert_eq!(app.queues[0].items, [2, 1, 3, 4]);
+        assert_eq!(app.active_priority(), None);
+        app.share_priority_bandwidth(Some(400000));
+        assert_eq!(
+            get(&app, 1).live.as_ref().unwrap().dl.speed_limit(),
+            Some(100000)
+        );
+        app.set_priority(2, model::Priority::Low);
+        app.share_priority_bandwidth(None);
+        assert!(get(&app, 1).live.as_ref().unwrap().priority_cap.is_none());
+        app.open_item(2);
+        assert_eq!(app.progress.len(), 1);
+        app.start(5, true);
+        assert_eq!(app.progress.len(), 2);
+        app.set_priority(1, model::Priority::High);
+        assert_eq!(app.active_priority(), Some(1));
+        assert!(app.priority_deferred.contains(&5));
+        app.stop_all();
+        assert!(app.priority_deferred.is_empty());
+        assert_eq!(app.active_priority(), None);
+    }
+
+    #[test]
+    fn taskbar_counts_only_the_running_batch_and_clears_on_completion() {
+        use crate::win32::{BadgeColor, JumpListBatch, TaskbarState};
+        let rt = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let rows = (1..=5)
+            .map(|id| {
+                let mut item = Item::new(
+                    id,
+                    "http://localhost/".parse().unwrap(),
+                    dir.path().join(id.to_string()),
+                    Category::General,
+                );
+                item.size = Some(100);
+                item
+            })
+            .collect();
+        let mut app = app_with(rt, rows);
+        app.queues = vec![Queue::new("Main", false)];
+        app.queues[0].items = vec![1, 2, 3, 4];
+        app.items[0].status = Status::Downloading;
+        assert!(app.taskbar_snapshot().1.is_none());
+        app.queues[0].running = true;
+        app.items[0].downloaded = 50;
+        app.items[1].status = Status::Complete;
+        app.session.completed.insert(2);
+        app.items[2].status = Status::Error;
+        app.session.failed.insert(3);
+        assert_eq!(
+            app.taskbar_snapshot(),
+            (
+                TaskbarState::Normal(500),
+                Some(JumpListBatch {
+                    downloading: 1,
+                    downloaded: 1,
+                    failed: 1
+                })
+            )
+        );
+        assert_eq!(app.taskbar_badge().unwrap().color, BadgeColor::Completed);
+        app.unseen_failed_badge.insert(3);
+        app.items[0].status = Status::Complete;
+        app.items[3].status = Status::Complete;
+        assert_eq!(app.taskbar_snapshot(), (TaskbarState::None, None));
+        assert_eq!(app.taskbar_badge().unwrap().color, BadgeColor::Red);
+        app.unseen_failed_badge.clear();
+        assert!(app.taskbar_badge().is_none());
+    }
+
+    #[test]
+    fn high_runs_alone_then_resumes_queue_and_direct_jobs() {
+        let rt = runtime();
+        let server = rt
+            .block_on(LabServer::start(Config {
+                faults: Faults::parse("rate=512K").unwrap(),
+                ..Config::default()
+            }))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let rows = (1..=3)
+            .map(|id| {
+                let name = format!("priority{id}.bin");
+                let url = format!("http://{}/gen/524288/{name}", server.addr())
+                    .parse()
+                    .unwrap();
+                Item::new(id, url, dir.path().join(name), Category::General)
+            })
+            .collect();
+        let mut app = app_with(rt, rows);
+        app.queues = vec![Queue::new("Main", false)];
+        app.queues[0].items = vec![1, 2];
+        app.start_queue(0);
+        app.start(3, false);
+        app.set_priority_tag(2, 1);
+        app.set_priority(2, model::Priority::High);
+        let ctx = egui::Context::default();
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut exclusive = false;
+        while app.items.iter().any(|i| i.status != Status::Complete) {
+            assert!(Instant::now() < end, "priority downloads did not resume");
+            app.poll(&ctx);
+            if get(&app, 2).live.is_some()
+                && get(&app, 1).live.is_none()
+                && get(&app, 3).live.is_none()
+            {
+                exclusive = true;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(exclusive);
+        assert!(app.priority_deferred.is_empty());
+        assert!(app.progress.is_empty());
+        for i in &app.items {
+            assert_eq!(std::fs::metadata(&i.dest).unwrap().len(), 524288);
+        }
+    }
+
+    #[test]
+    fn history_cleanup_only_removes_old_completed_rows() {
+        let rt = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("keep.bin");
+        std::fs::write(&file, b"keep").unwrap();
+        let items = (1..=4)
+            .map(|id| {
+                let mut i = Item::new(
+                    id,
+                    "http://localhost/file".parse().unwrap(),
+                    file.clone(),
+                    Category::General,
+                );
+                i.status = if id == 2 {
+                    Status::Queued
+                } else {
+                    Status::Complete
+                };
+                i.completed_at = Some(if id == 3 {
+                    chrono::Utc::now().timestamp()
+                } else {
+                    1
+                });
+                if id == 4 {
+                    i.completed_at = None;
+                    i.log.clear();
+                }
+                i
+            })
+            .collect();
+        let mut app = app_with(&rt, items);
+        app.history_tick();
+        assert_eq!(app.items.len(), 4);
+        app.settings.history_days = 7;
+        app.history_tick();
+        assert_eq!(
+            app.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![2, 3, 4]
+        );
+        assert_eq!(std::fs::read(file).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn priority_tagging_validation_and_auto_shift() {
+        let rt = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let mk = |id: u64, name: &str, status: Status| {
+            let url = format!("http://127.0.0.1/files/{name}").parse().unwrap();
+            let mut it = Item::new(id, url, dir.path().join(name), Category::General);
+            it.status = status;
+            it
+        };
+
+        // Single queued download rejects tagging with overlay alert.
+        let mut single = app_with(&rt, vec![mk(1, "only.bin", Status::Queued)]);
+        single.set_priority_tag(1, 1);
+        assert!(
+            single.overlay_alert.is_some(),
+            "single item must reject tag"
+        );
+        assert_eq!(single.item(1).unwrap().priority_tag, None);
+
+        // Multiple downloads: 0 is rejected; n+1 before n is rejected; 1, 2, 3 auto-shift.
+        let mut multi = app_with(
+            &rt,
+            vec![
+                mk(1, "a.bin", Status::Queued),
+                mk(2, "b.bin", Status::Queued),
+                mk(3, "c.bin", Status::Queued),
+            ],
+        );
+        multi.queues = vec![
+            Queue::new("Main download queue", false),
+            Queue::new("Synchronization queue", true),
+        ];
+        multi.queues[0].items = vec![1, 2, 3];
+
+        // Tag 0 disallowed.
+        multi.set_priority_tag(1, 0);
+        assert!(multi.overlay_alert.take().is_some());
+        assert_eq!(multi.item(1).unwrap().priority_tag, None);
+
+        // Tag 2 before 1 rejected with overlay popup.
+        multi.set_priority_tag(2, 2);
+        assert!(multi.overlay_alert.is_some(), "tag 2 before 1 must alert");
+        assert_eq!(multi.item(2).unwrap().priority_tag, None);
+        multi.overlay_alert = None;
+
+        // Valid sequential tags 1, 2, 3.
+        multi.set_priority_tag(3, 1);
+        assert!(multi.overlay_alert.is_none());
+        assert_eq!(multi.item(3).unwrap().priority_tag, Some(1));
+        assert_eq!(multi.queues[0].items[0], 3);
+
+        multi.set_priority_tag(1, 2);
+        assert!(multi.overlay_alert.is_none());
+        assert_eq!(multi.item(1).unwrap().priority_tag, Some(2));
+        assert_eq!(multi.queues[0].items[..2], [3, 1]);
+
+        multi.set_priority_tag(2, 3);
+        assert!(multi.overlay_alert.is_none());
+        assert_eq!(multi.item(2).unwrap().priority_tag, Some(3));
+        assert_eq!(multi.queues[0].items, vec![3, 1, 2]);
+
+        // Completing tag 1 clears it and shifts 2 -> 1, 3 -> 2.
+        multi.item(3).unwrap().status = Status::Complete;
+        multi.complete_priority_tag(3);
+        assert_eq!(multi.item(3).unwrap().priority_tag, None);
+        assert_eq!(multi.item(1).unwrap().priority_tag, Some(1));
+        assert_eq!(multi.item(2).unwrap().priority_tag, Some(2));
     }
 }

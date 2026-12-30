@@ -2180,7 +2180,7 @@ function colabRuntimeProxy(...urls) {
 // `clicked`: a link just clicked without Alt (Safari's `link`, see `altClicked`).
 async function candidate(item, url, clicked = false) {
   if (!/^https?:/i.test(url)) return null; // blob:, data:, file: stay the browser's
-  const { paused } = await ext.storage.local.get({ paused: false });
+  const { paused, captureTorrents } = await ext.storage.local.get({ paused: false, captureTorrents: true });
   if (paused) return null;
   const first = firstUrl(item);
   if (altClicked(item, url, first, clicked) || postOf(first) === null) return null; // Alt; a form not to post again
@@ -2196,7 +2196,7 @@ async function candidate(item, url, clicked = false) {
   const type = extensionOf(name);
   if (!type || !typePatterns(r.types).some((p) => p.test(type))) return left("file-type");
   // The app's Torrent settings leave torrents to the browser (its own torrent client, #1058).
-  if (r.torrents === false && isTorrent(name, [first, url], item.mime)) return left("torrents");
+  if ((captureTorrents === false || r.torrents === false) && isTorrent(name, [first, url], item.mime)) return left("torrents");
   // Smaller than Options' minimum (when the browser knows the size already).
   const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize;
   if (r.minKb > 0 && size > 0 && size < r.minKb * 1024) return left("small");

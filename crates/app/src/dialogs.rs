@@ -273,7 +273,7 @@ pub fn keep_theme(
     {
         const TRIES: u32 = 30;
         let tries = ctx.data(|d| d.get_temp::<u32>(front_key).unwrap_or(0));
-        if shown && !crate::offscreen() && tries < TRIES {
+        if activate && shown && !crate::offscreen() && tries < TRIES {
             let tries = match crate::win32::come_forward(title) {
                 Some(lifted) => {
                     if lifted {

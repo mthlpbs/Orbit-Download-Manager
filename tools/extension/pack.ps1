@@ -94,9 +94,9 @@ if ($browser) {
   $genPem = Join-Path $out "chrome-store.pem"
   if (Test-Path -LiteralPath $genCrx) { Remove-Item -LiteralPath $genCrx -Force }
   if (Test-Path -LiteralPath $genPem) { Remove-Item -LiteralPath $genPem -Force }
-  $packArgs = @("--pack-extension=$store")
+  $packArgs = @("--pack-extension=`"$store`"")
   if (Test-Path -LiteralPath $pem) {
-    $packArgs += "--pack-extension-key=$pem"
+    $packArgs += "--pack-extension-key=`"$pem`""
   }
   $proc = Start-Process -FilePath $browser -ArgumentList $packArgs -Wait -PassThru -WindowStyle Hidden
   if ($proc.ExitCode -ne 0) { throw "browser --pack-extension failed with exit code $($proc.ExitCode)" }

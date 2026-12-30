@@ -25,6 +25,7 @@ pub const QUALITIES: [&str; 9] = [
     "Up to 144p",
 ];
 pub const CONTAINERS: [&str; 3] = ["mkv", "mp4", "webm"];
+pub const FIXUPS: [&str; 4] = ["detect_or_warn", "force", "warn", "never"];
 pub const CODECS: [&str; 4] = ["Any available codec", "H.264 / AVC", "VP9", "AV1"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +42,8 @@ pub struct Preferences {
     pub embed_chapters: bool,
     pub embed_metadata: bool,
     pub embed_info_json: bool,
+    /// yt-dlp FFmpeg repair policy, indexed into FIXUPS.
+    pub fixup: usize,
     pub filename_template: String,
     // Kept for installations configured before Deno had its own program entry.
     pub(crate) deno_path: String,
@@ -61,6 +64,7 @@ impl Default for Preferences {
             embed_chapters: true,
             embed_metadata: true,
             embed_info_json: true,
+            fixup: 0,
             filename_template: "%(title)s.%(ext)s".into(),
             deno_path: String::new(),
             remote_ejs: true,
@@ -94,7 +98,8 @@ impl Preferences {
         )
     }
     pub fn validate(&self) -> io::Result<()> {
-        if self.quality >= HEIGHTS.len()
+        if self.fixup >= FIXUPS.len()
+            || self.quality >= HEIGHTS.len()
             || self.codec >= CODECS.len()
             || !CONTAINERS.contains(&self.container.as_str())
             || (self.container == "webm" && self.codec == 1)
@@ -157,6 +162,12 @@ impl Preferences {
             "--remux-video".into(),
             self.container.clone(),
         ]);
+        if !use_file {
+            args.extend([
+                "--fixup".into(),
+                FIXUPS.get(self.fixup).unwrap_or(&FIXUPS[0]).to_string(),
+            ]);
+        }
         for (on, yes, no) in [
             (
                 self.embed_thumbnail && self.container != "webm",
@@ -169,7 +180,7 @@ impl Preferences {
                 "--no-embed-metadata",
             ),
             (
-                self.embed_info_json,
+                self.embed_info_json && self.container == "mkv",
                 "--embed-info-json",
                 "--no-embed-info-json",
             ),
@@ -291,6 +302,7 @@ mod tests {
         assert!(profile.args.contains(&"--embed-info-json".into()));
         assert!(!profile.args.contains(&"--recode-video".into()));
         assert_eq!(profile.value("--merge-output-format"), Some("mkv"));
+        assert_eq!(profile.value("--fixup"), Some("detect_or_warn"));
         assert_eq!(profile.value("--convert-subs"), Some("srt"));
     }
     #[test]

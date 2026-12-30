@@ -3627,6 +3627,20 @@ for (const firefox of [false, true]) {
     await settle();
     assert.deepEqual(natives(calls).filter((m) => m.url).map((m) => m.filename), ["a.zip"], "other types as before");
   }
+  {
+    const { api, calls, listeners, store } = fakeApi({ firefox, types, rules: { torrents: true } });
+    store.captureTorrents = false;
+    load(api, firefox);
+    fire(listeners, 80, "https://tracker.test/file.torrent", "file.torrent", "");
+    await settle();
+    fire(listeners, 81, "https://tracker.test/file.zip", "file.zip", "application/x-bittorrent");
+    await settle();
+    assert.deepEqual(natives(calls).filter(m=>m.url), []);
+    store.captureTorrents = true;
+    fire(listeners, 82, "https://tracker.test/back.torrent", "back.torrent", "");
+    await settle();
+    assert.deepEqual(natives(calls).filter(m=>m.url).map(m=>m.filename), ["back.torrent"]);
+  }
   for (const rules of [{ torrents: true }, {}]) {
     const { api, calls, listeners } = fakeApi({ firefox, types, rules });
     load(api, firefox);

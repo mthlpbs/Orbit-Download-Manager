@@ -1000,18 +1000,28 @@
   --sh: inset 0 1px #ffffff17, 0 24px 60px -8px #05030f73;
   --font: "Segoe UI", system-ui, sans-serif;
 }
-@supports (backdrop-filter: blur(20px)) {
-  .pill, .menu, .extras {
-    /* Keep the tint readable even over a white frame. */
-    --glass: linear-gradient(#ffffff1a, #ffffff05), #161227cc;
-    backdrop-filter: blur(20px);
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .pill, .menu, .extras, .tip {
+    --bd: #d6f1ff42; --tx2: #d3e3f2; --accent: #9edaff; --go: #88d4ff; --go-ink: #0a263e; --go-hi: #bdeaff;
+    --glass: linear-gradient(145deg,#def3ff20,transparent 35%,#91bcff0d 74%,#b6fff61c), #081425c9;
+    --sh: inset 0 1px #fff4, inset 0 -1px #b3ecff22, 0 10px 32px #03112242;
+    -webkit-backdrop-filter: blur(22px) saturate(155%);
+    backdrop-filter: blur(22px) saturate(155%);
   }
-  .pill { backdrop-filter: blur(12px); }
+  .pill.shown[data-state="ready"]:not(:is(:hover,:focus-within,.expanded,.dragging,.bare)) {
+    --glass: linear-gradient(145deg,#ffffff42,transparent 45%,#95dfff20),#0b172c38;
+    opacity: .72;
+  }
+  .pill .icon { filter: drop-shadow(0 1px 2px #0017299c); }
+  @media (prefers-reduced-transparency: reduce) {
+    .pill.shown, .menu, .extras, .tip { background: #101e30; backdrop-filter: none; }
+    .pill.shown[data-state="ready"] { opacity: 1 !important; }
+  }
 }
 .pill {
   display: inline-flex; align-items: stretch; height: ${BUTTON_SIZE}px; min-width: ${BUTTON_SIZE}px;
-  background: var(--glass); border: 1px solid var(--bd); border-radius: 15px;
-  box-shadow: inset 0 1px #ffffff20, 0 6px 9px #0005; color: var(--tx);
+  background: var(--glass); border: 1px solid var(--bd); border-radius: 999px;
+  box-shadow: inset 0 1px #ffffff63, inset 0 -1px #a5daff33, 0 2px 7px #02132833; color: var(--tx);
   font: 500 13px/1 var(--font); white-space: nowrap;
   opacity: 0; transform: translateY(-2px);
   transition: opacity .14s ease-out, transform .14s ease-out;
@@ -1073,7 +1083,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .pill.dragging .go { cursor: grabbing; }
 /* The hover tip: exactly what one click gets, and how to move it. */
 .tip { position: absolute; left: 0; max-width: calc(100vw - 16px); width: max-content; padding: 6px 9px; border-radius: 8px;
-  pointer-events: none; background: var(--bg); color: var(--tx); border: 1px solid var(--bd); box-shadow: var(--sh);
+  pointer-events: none; background: var(--glass); color: var(--tx); border: 1px solid var(--bd); box-shadow: var(--sh);
   font: 400 11.5px/1.45 var(--font); white-space: normal; display: none; }
 .tip.on { display: block; }
 .tip .what { display: block; font-weight: 600; }
@@ -1097,7 +1107,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .menu.above { transform: translateY(calc(-100% - 6px)); }
 .mh { display: flex; gap: 10px; align-items: center; padding: 4px 2px 0 4px; }
 .mh .tile { display: block; width: 34px; height: 34px; flex: none; border-radius: 8.5px; border: 1px solid #ffffff1a;
-  background: linear-gradient(135deg, #211c45, #0d0a1f); }
+  background: linear-gradient(135deg, #c3eaff3b, #6cb3ff14); }
 .mh .heading { flex: 1; min-width: 0; }
 .mh :is(.t, .s), .rows :is(.q, .rest), .extra-label, .menu-cookies span, .confirm-label {
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -1124,7 +1134,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .rows button:hover, .extras button:hover, .segments button:hover:not(:disabled) { background: var(--hov); }
 .rows button.sel { background: #ffffff21; border-color: var(--bd); box-shadow: inset 0 1px #ffffff1f; font-weight: 600; }
 .rows .radio { width: 16px; height: 16px; flex: none; border: 1.5px solid #9c94ad; border-radius: 50%; }
-.rows .sel .radio { border: 0; background: radial-gradient(circle, #fff 3px, transparent 3.5px), linear-gradient(135deg, #ad7af7, #ed5cb5); }
+.rows .sel .radio { border: 0; background: radial-gradient(circle, #fff 3px, transparent 3.5px), linear-gradient(135deg, #6bd2ff, #287af0); }
 .rows .z, .rows .rest { color: var(--tx2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .rows .z { margin-inline-start: auto; flex: none; }
 .rows .default-tag { flex: none; padding: 2px 6px; color: var(--ok); background: #3dd68c1f;
@@ -1133,9 +1143,9 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .rows .show-more svg { margin-inline-start: auto; }
 .rows .show-more[aria-expanded="true"] svg { transform: rotate(180deg); }
 .confirm { display: flex; justify-content: center; gap: 8px; min-height: 44px; padding-inline: 12px;
-  border-radius: 14px; font-size: 14px; font-weight: 600; color: #fff; text-shadow: 0 0 2px #542050, 0 1px 2px #542050;
-  background: linear-gradient(90deg, #ad7af7, #ec5cb6 60%, #ff9170);
-  box-shadow: inset 0 1px #ffffff4d, 0 8px 24px -4px #ec5cb659; }
+  border-radius: 14px; font-size: 14px; font-weight: 600; color: #fff; text-shadow: 0 0 2px #103265, 0 1px 2px #103265;
+  background: linear-gradient(165deg, #50b4ef, #1767d3 52%, #224dc2);
+  box-shadow: inset 0 1px #ffffff4d, 0 8px 24px -4px #1684fa42; }
 .confirm:hover { filter: brightness(1.1); }
 .confirm:active { filter: brightness(.94); }
 .confirm-size { flex: none; font-size: 13px; font-weight: 500; }
@@ -1144,10 +1154,10 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .footer .divider { width: 1px; height: 18px; }
 .menu-cookies { min-width: 0; gap: 6px; color: var(--tx2); cursor: pointer; }
 .menu-cookies input { appearance: none; position: relative; width: 36px; height: 20px; flex: none;
-  margin: 0; margin-inline-start: auto; border: 0; border-radius: 999px; background: #5a5468; cursor: pointer; }
+  margin: 0; margin-inline-start: auto; border: 0; border-radius: 999px; background: #bedcff45; cursor: pointer; }
 .menu-cookies input::before { content: ""; position: absolute; top: 2px; inset-inline-start: 2px; width: 16px;
   height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0003; }
-.menu-cookies input:checked { background: #4468f0; }
+.menu-cookies input:checked { background: #2074de; }
 .menu-cookies input:checked::before { inset-inline-start: 18px; }
 .extras { display: grid; width: 260px; padding: 6px; gap: 2px; overflow-y: auto; border-radius: 16px; }
 .extras button { min-height: 36px; border-radius: 10px; }

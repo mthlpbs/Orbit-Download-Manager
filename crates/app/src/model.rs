@@ -444,6 +444,15 @@ pub enum Status {
     Error,
 }
 
+/// Independent of the numbered position within a priority level.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Priority {
+    #[default]
+    Low,
+    Normal,
+    High,
+}
+
 /// One row of the download list. The persisted part is everything but `live`.
 #[derive(Serialize, Deserialize)]
 pub struct Item {
@@ -468,6 +477,8 @@ pub struct Item {
     /// added before the column existed have none.
     #[serde(default)]
     pub added: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
     /// Its own speed limit, bytes/s (progress window → Speed Limiter, "Remember Speed Limiter
     /// settings for this file on download stop/resume"): used again whenever it starts.
     #[serde(default)]
@@ -514,6 +525,11 @@ pub struct Item {
     /// each; cleared once it was summed up. None for a download added alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u64>,
+    /// User-assigned priority tag (1..=9) controlling download order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority_tag: Option<u8>,
+    #[serde(default)]
+    pub priority: Priority,
     /// Where its server was, as its last run saw it (#140): Properties shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<crate::whereis::Seen>,
@@ -957,6 +973,8 @@ pub struct VideoSpec {
 /// A running download and its speed measurement.
 pub struct Live {
     pub dl: Job,
+    /// Original rate and temporary cap while a Normal transfer is active.
+    pub priority_cap: Option<(Option<u64>, u64)>,
     pub speed: Speed,
     started: Instant,
     initial_downloaded: u64,
@@ -971,6 +989,7 @@ impl Live {
         let started = Instant::now();
         Live {
             dl,
+            priority_cap: None,
             seen: 0,
             addressed: false,
             speed: Speed::new(started, downloaded),
@@ -1310,6 +1329,7 @@ impl Item {
             resumable: None,
             checksum: None,
             added: Some(added),
+            completed_at: None,
             own_limit: None,
             video: None,
             torrent: None,
@@ -1320,6 +1340,8 @@ impl Item {
             replace_file: None,
             package: None,
             group: None,
+            priority_tag: None,
+            priority: Priority::Low,
             server: None,
             direct: false,
             remote: None,

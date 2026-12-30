@@ -4,6 +4,16 @@
 use odm_ipc::capture::host_matches;
 use serde::{Deserialize, Serialize};
 
+/// View → Color theme: follow the system, or force dark or light mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorTheme {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
 /// View → Window system's choice (Linux, #624), as saved in the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -195,6 +205,8 @@ pub struct Settings {
     pub double_click_open: bool,
     /// Ask before deleting downloads ("Don't show this dialog again" clears it).
     pub confirm_delete: bool,
+    /// Completed history retention in days. Zero disables automatic cleanup.
+    pub history_days: u32,
     /// Categories pane frame width (IDM: 143, frame x 6..149); dragged with the splitter.
     pub categories_width: u32,
     /// The main window as last left: position and size (x, y, width, height, in points at 100 %
@@ -207,10 +219,12 @@ pub struct Settings {
     pub hidden_toolbar_items: u16,
     pub branches: [bool; 4],
     pub view: Option<crate::app::View>,
-    /// View → Dark Mode support (IDM 6.37): follow Windows' dark app mode; off = always light.
+    /// View → Color theme: Auto (follows the system), Dark, or Light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_theme: Option<ColorTheme>,
+    /// Legacy View → Dark Mode support (IDM 6.37), kept for migration.
     pub dark_mode_support: bool,
-    /// View → Always dark (#60): dark whatever the system says (a desktop that reports no
-    /// preference, or a dark ODM on a light desktop).
+    /// Legacy View → Always dark (#60), kept for migration.
     pub always_dark: bool,
     /// The look (#45): a built-in theme's id ("classic", the default) or a theme file's name in
     /// the data folder's `themes` folder (crate::themefile).
@@ -550,6 +564,7 @@ impl Default for Settings {
             complete_snoozed_until: None,
             double_click_open: false,
             confirm_delete: true,
+            history_days: 0,
             categories_width: 143,
             window: None,
             window_maximized: false,
@@ -557,6 +572,7 @@ impl Default for Settings {
             hidden_toolbar_items: 0,
             branches: [true, false, false, false],
             view: None,
+            color_theme: Some(ColorTheme::Auto),
             dark_mode_support: true,
             always_dark: false,
             theme: "classic".into(),
@@ -857,6 +873,38 @@ fn automatic_agent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::
 }
 
 impl Settings {
+    /// Active color theme, migrating legacy `dark_mode_support`/`always_dark` flags if unset.
+    pub fn resolved_color_theme(&self) -> ColorTheme {
+        self.color_theme.unwrap_or({
+            if self.always_dark {
+                ColorTheme::Dark
+            } else if !self.dark_mode_support {
+                ColorTheme::Light
+            } else {
+                ColorTheme::Auto
+            }
+        })
+    }
+
+    /// Update `color_theme` and keep the legacy flags consistent for downgrades/logs.
+    pub fn set_color_theme(&mut self, theme: ColorTheme) {
+        self.color_theme = Some(theme);
+        match theme {
+            ColorTheme::Auto => {
+                self.dark_mode_support = true;
+                self.always_dark = false;
+            }
+            ColorTheme::Dark => {
+                self.dark_mode_support = true;
+                self.always_dark = true;
+            }
+            ColorTheme::Light => {
+                self.dark_mode_support = false;
+                self.always_dark = false;
+            }
+        }
+    }
+
     /// The User-Agent the user set for links added by hand; None: the automatic one (the
     /// default browser's, #668).
     pub fn own_user_agent(&self) -> Option<&str> {

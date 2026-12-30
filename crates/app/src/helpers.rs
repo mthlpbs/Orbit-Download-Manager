@@ -502,7 +502,7 @@ const SETTINGS_WIDTH: f32 = 840.0;
 const SETTINGS_LEFT: f32 = 21.0;
 const SETTINGS_RIGHT: f32 = 819.0;
 const SETTINGS_SECOND: f32 = 432.0;
-const SETTINGS_FOOTER: f32 = 57.0;
+const SETTINGS_FOOTER: f32 = 44.0;
 
 /// A check's answer, once it has one (Err: why the program wasn't taken, in words).
 type Answer = Arc<Mutex<Option<Result<(), String>>>>;
@@ -510,13 +510,12 @@ type Answer = Arc<Mutex<Option<Result<(), String>>>>;
 impl Programs {
     fn preferences_body(&mut self, ui: &mut Ui, o: Pos2) -> Outcome<()> {
         let p = ui.painter().clone();
-        let title = |x, y, caption| {
-            crate::videodlg::section(&p, o + egui::vec2(x, y), caption, true);
-        };
-        title(SETTINGS_LEFT, 52.0, "Format");
-        title(SETTINGS_SECOND, 52.0, "Subtitles");
-        title(SETTINGS_LEFT, 197.0, "File name");
-        title(SETTINGS_SECOND, 197.0, "Embedding & metadata");
+        use crate::options::group;
+        group(ui, o, 13.0, 50.0, 403.0, 148.0, "Video format");
+        group(ui, o, 424.0, 50.0, 403.0, 148.0, "Subtitles");
+        group(ui, o, 13.0, 215.0, 403.0, 108.0, "File name");
+        group(ui, o, 424.0, 215.0, 403.0, 108.0, "FFmpeg processing");
+        group(ui, o, 13.0, 341.0, 814.0, 76.0, "Advanced");
         for (label, y) in [
             (crate::i18n::mark("Default quality"), 100.0),
             (crate::i18n::mark("Output container"), 138.0),
@@ -645,7 +644,7 @@ impl Programs {
             egui::pos2(o.x + 633.0, o.y + 254.0),
             &mut self.preferences.embed_info_json,
             "Info JSON (MKV only)",
-            true,
+            self.preferences.container == "mkv",
         );
         winui::edit(ui,r(o,141.0,227.0,267.0,28.0),&mut self.preferences.filename_template,true,false).on_hover_text("Supported fields: %(title)s, %(id)s, %(uploader)s, %(upload_date)s and %(ext)s. Folder paths are not allowed.");
         settings_hint(
@@ -656,13 +655,13 @@ impl Programs {
             408.0,
             "yt-dlp output template. %(title)s is the video title, %(ext)s the file extension.",
         );
-        winui::etched_h(
-            &p,
-            o.x + SETTINGS_LEFT,
-            o.y + 312.0,
-            SETTINGS_RIGHT - SETTINGS_LEFT,
+        crate::videodlg::repair_policy(
+            ui,
+            o + egui::vec2(SETTINGS_SECOND, 282.0),
+            387.0,
+            &mut self.preferences.fixup,
+            true,
         );
-        title(SETTINGS_LEFT, 326.0, "Advanced");
         winui::checkbox(
             ui,
             egui::pos2(o.x + SETTINGS_LEFT, o.y + 353.0),
@@ -693,7 +692,7 @@ impl Programs {
             SETTINGS_RIGHT,
             "Lets yt-dlp fetch the JavaScript challenge solver some sites require.",
         );
-        self.settings_footer(ui, o, 409.0)
+        self.settings_footer(ui, o, 433.0)
     }
 
     fn settings_footer(&mut self, ui: &mut Ui, o: Pos2, top: f32) -> Outcome<()> {
@@ -703,22 +702,22 @@ impl Programs {
             &p,
             SETTINGS_RIGHT,
             8.0,
-            &[("Save", 72.0), ("Close", 72.0)],
+            &[("OK", 76.0), ("Cancel", 76.0)],
             135.0,
         )[..] else {
             unreachable!("two buttons")
         };
         let button = |ui: &mut Ui, (x, w), label, kind| {
-            winui::button(ui, r(o, x, top + 15.0, w, 28.0), label, kind, false, None).clicked()
+            winui::button_light(ui, r(o, x, top + 10.0, w, 23.0), label, kind, false).clicked()
         };
-        if button(ui, save, "Save", ButtonKind::Accent) {
-            if self.tab == 0 {
-                self.error = self.preferences.save().err().map(|e| e.to_string());
-            } else {
+        if button(ui, save, "OK", ButtonKind::Default) {
+            self.error = self.preferences.save().err().map(|e| e.to_string());
+            if self.error.is_none() {
                 self.saved_cookies = Some((
                     self.cookie_browser.clone(),
                     self.cookie_profile.trim().to_owned(),
                 ));
+                return Outcome::Done(());
             }
         }
         if let Some(error) = &self.error {
@@ -726,14 +725,14 @@ impl Programs {
                 ui,
                 &p,
                 o.x + SETTINGS_LEFT,
-                o.y + top + 34.0,
+                o.y + top + 26.0,
                 error,
                 winui::ERROR(),
                 o.x + save.0 - 12.0,
                 "ytdlp-settings-error",
             );
         }
-        if button(ui, close, "Close", ButtonKind::Normal) || winui::escape_pressed(ui) {
+        if button(ui, close, "Cancel", ButtonKind::Normal) || winui::escape_pressed(ui) {
             Outcome::Closed
         } else {
             Outcome::Open
@@ -961,7 +960,7 @@ impl Programs {
                 "Helpers"
             },
             if self.paths_only {
-                [SETTINGS_WIDTH, if self.tab == 0 { 466.0 } else { 490.0 }]
+                [SETTINGS_WIDTH, 433.0 + SETTINGS_FOOTER]
             } else {
                 [500.0, 292.0]
             },
@@ -978,45 +977,35 @@ impl Programs {
                 crate::i18n::mark("Download defaults"),
                 crate::i18n::mark("Programs and configuration"),
             ];
-            let first = winui::button_fit_width(&p, labels[0], 139.0, 290.0);
-            let second = winui::button_fit_width(&p, labels[1], 192.0, 340.0);
-            p.rect(
-                r(o, SETTINGS_LEFT, 4.0, first + second + 8.0, 37.0),
-                5.0,
-                crate::theme::colors().tab_page,
-                egui::Stroke::new(1.0, winui::HEADER_LINE()),
-                egui::StrokeKind::Inside,
-            );
-            let tabs = [
-                settings_tab(ui, r(o, 25.0, 8.0, first, 29.0), labels[0], self.tab == 0),
-                settings_tab(
-                    ui,
-                    r(o, 25.0 + first, 8.0, second, 29.0),
-                    labels[1],
-                    self.tab == 1,
-                ),
-            ];
-            let next = winui::tab_keys(ui, tabs.len(), self.tab)
-                .or_else(|| winui::radio_keys(ui, &tabs))
-                .or_else(|| tabs.iter().position(egui::Response::clicked));
-            if let Some(next) = next.filter(|&next| next != self.tab) {
-                self.tab = next;
+            let tabs: Vec<_> = winui::tab_row(&p, &labels, 9.0, 829.0, 2.0, 10.0)
+                .into_iter()
+                .zip(labels)
+                .map(|((x0, x1, _), label)| winui::LightTab {
+                    label,
+                    sel: (x0 - 2.0, x1 + 2.0),
+                    unsel: (x0, x1),
+                })
+                .collect();
+            if let Some(tab) =
+                winui::tabs_light(ui, o, r(o, 7.0, 9.0, 827.0, 418.0), &tabs, self.tab)
+                    .or_else(|| winui::tab_keys(ui, tabs.len(), self.tab))
+            {
+                self.tab = tab;
                 ui.ctx().request_repaint();
-                return Outcome::Open;
             }
             if self.tab == 0 {
                 return self.preferences_body(ui, o);
             }
         }
         let shown = if self.paths_only {
-            crate::videodlg::section(&p, o + egui::vec2(SETTINGS_LEFT, 52.0), "Programs", true);
+            crate::options::group(ui, o, 13.0, 50.0, 814.0, 221.0, "Programs");
             settings_hint(
                 ui,
                 o,
                 SETTINGS_LEFT,
-                94.0,
+                80.0,
                 SETTINGS_RIGHT,
-                "Orbit runs these tools to fetch, download and merge video. Change one to use your own copy.",
+                "Choose a program or use the copy detected by Orbit.",
             );
             p.rect(
                 r(
@@ -1026,7 +1015,7 @@ impl Programs {
                     SETTINGS_RIGHT - SETTINGS_LEFT,
                     158.0,
                 ),
-                5.0,
+                0.0,
                 crate::theme::colors().tab_page,
                 egui::Stroke::new(1.0, winui::HEADER_LINE()),
                 egui::StrokeKind::Inside,
@@ -1310,18 +1299,16 @@ impl Programs {
             );
         }
         if self.paths_only {
-            crate::videodlg::section(
-                &p,
-                o + egui::vec2(SETTINGS_LEFT, 277.0),
+            crate::options::group(
+                ui,
+                o,
+                13.0,
+                288.0,
+                403.0,
+                129.0,
                 "Configuration file (optional)",
-                true,
             );
-            crate::videodlg::section(
-                &p,
-                o + egui::vec2(SETTINGS_SECOND, 277.0),
-                "Browser cookies",
-                true,
-            );
+            crate::options::group(ui, o, 424.0, 288.0, 403.0, 129.0, "Browser cookies");
             winui::edit(
                 ui,
                 r(o, SETTINGS_LEFT, 306.0, 297.0, 28.0),
@@ -1402,7 +1389,7 @@ impl Programs {
                 SETTINGS_LEFT,
                 394.0,
                 408.0,
-                "Turn on configuration-file mode in the video download window. Orbit handles transfers; external downloader commands are ignored.",
+                "Enable the configuration file in the video window. Orbit handles transfers.",
             );
             if winui::button(
                 ui,
@@ -1499,59 +1486,6 @@ impl Programs {
         } else {
             Outcome::Open
         }
-    }
-}
-
-fn settings_tab(ui: &Ui, bounds: egui::Rect, label: &str, selected: bool) -> egui::Response {
-    let response = ui.interact(
-        bounds,
-        ui.scope_id().with(("yt-dlp-tab", label)),
-        egui::Sense::click(),
-    );
-    let label = crate::i18n::t(label);
-    winui::expose(&response, egui::Role::Tab, label, true, Some(selected));
-    winui::focus_on_press(&response);
-    let p = ui.painter();
-    let colors = crate::theme::colors();
-    if selected || response.hovered() {
-        p.rect(
-            bounds,
-            4.0,
-            if selected {
-                colors.button
-            } else {
-                colors.button_hot
-            },
-            egui::Stroke::new(1.0, colors.button_border),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let font = if selected {
-        winui::tahoma_bold()
-    } else {
-        winui::tahoma()
-    };
-    let width = winui::text_width_font(p, font.clone(), label);
-    let clip = p.with_clip_rect(bounds.intersect(p.clip_rect()));
-    winui::text_at(
-        &clip,
-        font,
-        bounds.center().x - width / 2.0,
-        bounds.center().y + 4.0,
-        label,
-        if selected || response.hovered() {
-            winui::TEXT()
-        } else {
-            winui::MUTED()
-        },
-    );
-    if response.has_focus() {
-        winui::focus_ring_round(p, bounds.shrink(2.0), 2.0);
-    }
-    if width > bounds.width() - 8.0 {
-        response.on_hover_text(label)
-    } else {
-        response
     }
 }
 

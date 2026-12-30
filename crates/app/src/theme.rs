@@ -79,6 +79,10 @@ pub fn set(theme: Theme) {
 /// (`themefile`), or a theme file's path; Native is made from what the system says. A theme
 /// that can't be read leaves the classic look, logged. Returns what was skipped or went wrong.
 pub fn select(id: &str, ctx: &egui::Context) -> Vec<String> {
+    let id = match id {
+        "winui" | "swiftui" => CLASSIC.id.as_ref(),
+        other => other,
+    };
     let id = id.to_owned();
     // pywal's file is followed again only if this theme is made from it (`themefile::load_in`).
     crate::themefile::forget_pywal();
@@ -219,13 +223,11 @@ pub fn system_theme(dark: bool) -> egui::SystemTheme {
     }
 }
 
-/// Decide the mode from the setting and the system's: Windows' app mode; on Linux the desktop's
-/// preference (the freedesktop portal), else what the window system reports; on macOS the
-/// appearance the window system reports (light when nothing says). True if it changed.
-/// `always_dark` (View → Always dark, #60): dark whatever the system says, for desktops that
-/// report no preference.
+/// Decide the mode from View → Color theme and the system's preference: Windows' app mode; on
+/// Linux the desktop's preference (the freedesktop portal), else what the window system reports;
+/// on macOS the appearance the window system reports (light when nothing says). True if it changed.
 /// On Windows the registry is read by `lookwatch`'s thread, never this one (#719).
-pub fn update(dark_mode_support: bool, always_dark: bool, ctx: &egui::Context) -> bool {
+pub fn update(color_theme: crate::settings::ColorTheme, ctx: &egui::Context) -> bool {
     #[cfg(windows)]
     let system_dark = crate::lookwatch::system(ctx).dark;
     #[cfg(target_os = "linux")]
@@ -233,7 +235,7 @@ pub fn update(dark_mode_support: bool, always_dark: bool, ctx: &egui::Context) -
         .unwrap_or_else(|| ctx.system_theme() == Some(egui::Theme::Dark));
     #[cfg(not(any(windows, target_os = "linux")))]
     let system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
-    let want = wanted(dark_mode_support, always_dark, system_dark);
+    let want = wanted(color_theme, system_dark);
     DARK.swap(want, Ordering::Relaxed) != want
 }
 
@@ -255,9 +257,13 @@ pub fn system_changed() -> bool {
     watched
 }
 
-/// Dark or not: View → Always dark, else the system's mode while Dark Mode support is on.
-fn wanted(dark_mode_support: bool, always_dark: bool, system_dark: bool) -> bool {
-    always_dark || (dark_mode_support && system_dark)
+/// Dark or not: Dark forces dark, Light forces light, Auto follows the system.
+fn wanted(color_theme: crate::settings::ColorTheme, system_dark: bool) -> bool {
+    match color_theme {
+        crate::settings::ColorTheme::Auto => system_dark,
+        crate::settings::ColorTheme::Dark => true,
+        crate::settings::ColorTheme::Light => false,
+    }
 }
 
 /// A module's names for the active theme's colours: `pub NAME => role;` becomes `NAME()`, the
@@ -1330,15 +1336,14 @@ pub fn apply_theme(ctx: &egui::Context) {
 mod mode_tests {
     use super::{font_size_for, wanted};
 
-    /// #60: Always dark wins whatever the system says; otherwise Dark Mode support follows it.
+    /// Color theme: Auto follows the system; Dark and Light force their modes.
     #[test]
-    fn always_dark_wins_else_the_system_decides() {
+    fn color_theme_picks_mode() {
+        use crate::settings::ColorTheme;
         for system in [false, true] {
-            for support in [false, true] {
-                assert!(wanted(support, true, system), "always dark");
-            }
-            assert_eq!(wanted(true, false, system), system, "following the system");
-            assert!(!wanted(false, false, system), "support off: light");
+            assert_eq!(wanted(ColorTheme::Auto, system), system, "auto");
+            assert!(wanted(ColorTheme::Dark, system), "dark");
+            assert!(!wanted(ColorTheme::Light, system), "light");
         }
     }
 

@@ -1377,6 +1377,29 @@ impl Download {
         kept: Option<KeptAnswer>,
         shown: u64,
     ) -> Download {
+        Self::resume_with_path(state_file, false, req, opts, kept, shown)
+    }
+
+    /// Resolve the previous and current sidecar names on the disk worker. Even checking
+    /// whether a legacy file exists can block the window on a disconnected network share.
+    pub fn resume_at_destination(
+        dest: PathBuf,
+        req: Request,
+        opts: Options,
+        kept: Option<KeptAnswer>,
+        shown: u64,
+    ) -> Download {
+        Self::resume_with_path(dest, true, req, opts, kept, shown)
+    }
+
+    fn resume_with_path(
+        state_file: PathBuf,
+        resolve_dest: bool,
+        req: Request,
+        opts: Options,
+        kept: Option<KeptAnswer>,
+        shown: u64,
+    ) -> Download {
         Download::spawn_showing(req.url.clone(), shown, move |shared, cancel| {
             let sh = shared.clone();
             let body = async move {
@@ -1402,6 +1425,11 @@ impl Download {
                                 other => return (cached, other),
                             }
                         }
+                        let state_file = if resolve_dest {
+                            state_path(&state_file)
+                        } else {
+                            state_file
+                        };
                         let found = Found::look(&state_file);
                         (state_file, found)
                     })

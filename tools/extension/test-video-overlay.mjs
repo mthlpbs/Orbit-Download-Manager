@@ -375,7 +375,18 @@ try {
   await load('<div id="player"><video></video><a href="/watch?v=fixture1">Video</a></div>');
   await page.mouse.move(180, 460);
   await pill.waitFor();
+  const previews = new URL("../../target/extension-previews/", import.meta.url);
+  mkdirSync(previews, { recursive: true });
   const idle = await pill.boundingBox();
+  await pill.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)));
+  const glass = await pill.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { blur: style.backdropFilter, opacity: Number(style.opacity) };
+  });
+  assert.match(glass.blur, /blur/);
+  assert.ok(glass.opacity > 0.5 && glass.opacity < 1, "idle trigger stays translucent");
+  await page.screenshot({ path: fileURLToPath(new URL("video-indicator.png", previews)),
+    clip: { x: idle.x - 50, y: idle.y - 8, width: idle.width + 65, height: idle.height + 50 } });
   assert.equal(idle.width, 30, "the idle trigger shows only the Orbit mark");
   assert.equal(idle.height, 30, "keep the smaller trigger on compact previews");
   await pill.locator(".go").hover();
@@ -464,8 +475,6 @@ try {
     };
   });
   assert.deepEqual(assets, { rendered: true, external: 0, blocked: [] });
-  const previews = new URL("../../target/extension-previews/", import.meta.url);
-  mkdirSync(previews, { recursive: true });
   await menu.screenshot({ path: fileURLToPath(new URL("video-quality-picker.png", previews)) });
   await menu.locator(".confirm").click();
   assert.deepEqual(await page.evaluate(() => window.orbitMessages.filter((m) => m.type === "video-pick")), [

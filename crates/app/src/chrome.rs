@@ -350,6 +350,8 @@ pub enum MenuEntry<C> {
     Item(&'static str, C, bool, bool),
     /// Like `Item`, but checked shows a bullet (Win32 radio-check items).
     Radio(&'static str, C, bool, bool),
+    /// Queue positions share a row in groups of three.
+    Position(&'static str, C, bool, bool),
     /// Label, enabled, children.
     Sub(&'static str, bool, Vec<MenuEntry<C>>),
     Sep,
@@ -524,17 +526,22 @@ fn mirror_for_screen_readers<C>(
                 y += SEP;
                 continue;
             }
-            let slot =
-                Rect::from_min_max(pos2(rect.min.x + 6.0, y), pos2(rect.max.x - 6.0, y + SLOT));
-            y += SLOT;
+            let (slot, advance) = menu_slot(e, rect.left(), rect.width(), y);
+            y += advance;
             let (label, enabled, checked) = match e {
-                MenuEntry::Item(l, _, en, ch) | MenuEntry::Radio(l, _, en, ch) => (*l, *en, *ch),
+                MenuEntry::Item(l, _, en, ch)
+                | MenuEntry::Radio(l, _, en, ch)
+                | MenuEntry::Position(l, _, en, ch) => (*l, *en, *ch),
                 MenuEntry::Sub(l, en, _) => (*l, *en, false),
                 MenuEntry::Sep => continue,
             };
             let (t, _) = plain(crate::i18n::tc("menu", label));
             let t = match e {
-                MenuEntry::Item(_, c, ..) | MenuEntry::Radio(_, c, ..) if hint(c).is_some() => {
+                MenuEntry::Item(_, c, ..)
+                | MenuEntry::Radio(_, c, ..)
+                | MenuEntry::Position(_, c, ..)
+                    if hint(c).is_some() =>
+                {
                     without_shortcut(&t).to_owned()
                 }
                 _ => t,
@@ -545,7 +552,9 @@ fn mirror_for_screen_readers<C>(
                 egui::Sense::hover(),
             );
             let (role, on) = match e {
-                MenuEntry::Radio(..) => (egui::Role::MenuItemRadio, Some(checked)),
+                MenuEntry::Radio(..) | MenuEntry::Position(..) => {
+                    (egui::Role::MenuItemRadio, Some(checked))
+                }
                 MenuEntry::Item(..) if checked => (egui::Role::MenuItemCheckBox, Some(true)),
                 _ => (egui::Role::MenuItem, None),
             };
@@ -688,9 +697,10 @@ fn step<C>(level: &[MenuEntry<C>], from: Option<usize>, dir: i32) -> Option<usiz
 
 fn entry_label<C>(e: &MenuEntry<C>) -> Option<(&'static str, bool)> {
     match e {
-        MenuEntry::Item(l, _, en, _) | MenuEntry::Radio(l, _, en, _) | MenuEntry::Sub(l, en, _) => {
-            Some((l, *en))
-        }
+        MenuEntry::Item(l, _, en, _)
+        | MenuEntry::Radio(l, _, en, _)
+        | MenuEntry::Position(l, _, en, _)
+        | MenuEntry::Sub(l, en, _) => Some((l, *en)),
         MenuEntry::Sep => None,
     }
 }
@@ -895,6 +905,26 @@ fn keyboard<C: Clone>(
         };
         typed_by_key = false;
         let mut target = None;
+        if let Some(h) = hl
+            && matches!(level.get(h), Some(MenuEntry::Position(..)))
+        {
+            let delta = match key {
+                egui::Key::ArrowDown => 3,
+                egui::Key::ArrowUp => -3,
+                egui::Key::ArrowLeft => -1,
+                egui::Key::ArrowRight => 1,
+                _ => 0,
+            };
+            let next = h.wrapping_add_signed(delta);
+            if delta != 0 && matches!(level.get(next), Some(MenuEntry::Position(..))) {
+                if in_sub {
+                    hl1 = Some(next)
+                } else {
+                    hl0 = Some(next)
+                }
+                continue;
+            }
+        }
         match key {
             egui::Key::ArrowDown | egui::Key::ArrowUp => {
                 let n = step(level, hl, if key == egui::Key::ArrowDown { 1 } else { -1 });
@@ -967,9 +997,11 @@ fn run_target<C: Clone>(
     hl1: &mut Option<usize>,
 ) -> Option<PopupResult<C>> {
     match level.get(t) {
-        Some(MenuEntry::Item(_, c, true, _) | MenuEntry::Radio(_, c, true, _)) => {
-            Some(PopupResult::Chosen(c.clone()))
-        }
+        Some(
+            MenuEntry::Item(_, c, true, _)
+            | MenuEntry::Radio(_, c, true, _)
+            | MenuEntry::Position(_, c, true, _),
+        ) => Some(PopupResult::Chosen(c.clone())),
         Some(MenuEntry::Sub(_, true, c)) if !in_sub => {
             *open_sub = Some(t);
             *hl1 = step(c, None, 1);
@@ -1285,7 +1317,9 @@ fn menu_size<C>(
     let widest = entries
         .iter()
         .filter_map(|e| match e {
-            MenuEntry::Item(l, c, ..) | MenuEntry::Radio(l, c, ..) => Some(match hint(c) {
+            MenuEntry::Item(l, c, ..)
+            | MenuEntry::Radio(l, c, ..)
+            | MenuEntry::Position(l, c, ..) => Some(match hint(c) {
                 Some(k) => {
                     width(without_shortcut(&plain(crate::i18n::tc("menu", l)).0))
                         + 28.0
@@ -1303,7 +1337,7 @@ fn menu_size<C>(
             if matches!(e, MenuEntry::Sep) {
                 SEP
             } else {
-                SLOT
+                menu_slot(e, 0.0, 120.0, 0.0).1
             }
         })
         .sum();
@@ -1438,6 +1472,21 @@ fn menu_viewport(kind: MenuKind, id: &str, depth: usize, bar_shared: bool) -> eg
     egui::ViewportId::from_hash_of(("menu", key, depth))
 }
 
+fn menu_slot<C>(entry: &MenuEntry<C>, left: f32, width: f32, y: f32) -> (Rect, f32) {
+    let mut x = left + 6.0;
+    let mut w = width - 12.0;
+    let mut advance = SLOT;
+    if let MenuEntry::Position(label, ..) = entry {
+        let col = (label.parse::<usize>().unwrap_or(1) - 1) % 3;
+        w /= 3.0;
+        x += col as f32 * w;
+        if col != 2 {
+            advance = 0.0;
+        }
+    }
+    (Rect::from_min_size(pos2(x, y), vec2(w, SLOT)), advance)
+}
+
 /// The entry under `p` in a menu drawn at `o`, `w` wide: its index, none on a separator or the
 /// padding (the slots as `popup_level` lays them out).
 fn item_at<C>(entries: &[MenuEntry<C>], o: Pos2, w: f32, p: Pos2) -> Option<usize> {
@@ -1447,11 +1496,11 @@ fn item_at<C>(entries: &[MenuEntry<C>], o: Pos2, w: f32, p: Pos2) -> Option<usiz
             y += SEP;
             continue;
         }
-        let slot = Rect::from_min_max(pos2(o.x + 6.0, y), pos2(o.x + w - 6.0, y + SLOT));
+        let (slot, advance) = menu_slot(e, o.x, w, y);
         if slot.contains(p) {
             return Some(i);
         }
-        y += SLOT;
+        y += advance;
     }
     None
 }
@@ -1607,11 +1656,13 @@ fn popup_level<C: Clone>(
                 continue;
             }
             let (label, enabled, checked) = match e {
-                MenuEntry::Item(l, _, en, ch) | MenuEntry::Radio(l, _, en, ch) => (*l, *en, *ch),
+                MenuEntry::Item(l, _, en, ch)
+                | MenuEntry::Radio(l, _, en, ch)
+                | MenuEntry::Position(l, _, en, ch) => (*l, *en, *ch),
                 MenuEntry::Sub(l, en, _) => (*l, *en, false),
                 MenuEntry::Sep => unreachable!(),
             };
-            let slot = Rect::from_min_max(pos2(o.x + 6.0, y), pos2(o.x + w - 6.0, y + SLOT));
+            let (slot, advance) = menu_slot(e, o.x, w, y);
             let hovered = pointer.is_some_and(|p| slot.contains(p));
             if hovered && moving && kb.is_some() && kb != Some(i) {
                 ui.ctx().data_mut(|d| {
@@ -1665,7 +1716,9 @@ fn popup_level<C: Clone>(
             };
             let (t, mn) = plain(crate::i18n::tc("menu", label));
             let keys = match e {
-                MenuEntry::Item(_, c, ..) | MenuEntry::Radio(_, c, ..) => hint(c),
+                MenuEntry::Item(_, c, ..)
+                | MenuEntry::Radio(_, c, ..)
+                | MenuEntry::Position(_, c, ..) => hint(c),
                 _ => None,
             };
             let t = if keys.is_some() {
@@ -1681,7 +1734,9 @@ fn popup_level<C: Clone>(
                 winui::pointer_only(),
             );
             let (role, on) = match e {
-                MenuEntry::Radio(..) => (egui::Role::MenuItemRadio, Some(checked)),
+                MenuEntry::Radio(..) | MenuEntry::Position(..) => {
+                    (egui::Role::MenuItemRadio, Some(checked))
+                }
                 MenuEntry::Item(..) if checked => (egui::Role::MenuItemCheckBox, Some(true)),
                 _ => (egui::Role::MenuItem, None),
             };
@@ -1704,7 +1759,11 @@ fn popup_level<C: Clone>(
                 || expand_sub)
                 && enabled;
             match e {
-                MenuEntry::Item(_, c, ..) | MenuEntry::Radio(_, c, ..) if invoked => {
+                MenuEntry::Item(_, c, ..)
+                | MenuEntry::Radio(_, c, ..)
+                | MenuEntry::Position(_, c, ..)
+                    if invoked =>
+                {
                     *result = Some(c.clone());
                     ui.ctx().request_repaint_of(parent_vid);
                 }
@@ -1715,51 +1774,68 @@ fn popup_level<C: Clone>(
                 }
                 _ => {}
             }
-            let drawn = text_font(&painter, winui::segoe(), o.x + 38.0, y + 14.0, &t, color);
-            // The shortcut at the trailing edge, in the menu's quieter ink.
-            if let Some(k) = keys {
-                winui::text_right(
-                    &painter,
-                    o.x + w - 24.0,
-                    y + 14.0,
-                    &key_label(k),
-                    TEXT_DISABLED_MENU(),
+            if matches!(e, MenuEntry::Position(..)) {
+                let ink = if checked {
+                    painter.circle_filled(slot.center(), 10.0, Color32::from_rgb(18, 106, 177));
+                    Color32::WHITE
+                } else {
+                    color
+                };
+                painter.text(
+                    slot.center(),
+                    egui::Align2::CENTER_CENTER,
+                    &t,
+                    winui::segoe(),
+                    ink,
                 );
-            }
-            // Underlined mnemonics: always in dark mode, once the keyboard is in use in light.
-            if let Some(m) = mn
-                && cues(ctx)
-            {
-                let (x0, x1) = winui::char_span(&painter, &winui::segoe(), &t, m, drawn);
-                fill(&painter, x0, y + 16.0, x1, y + 16.0, color);
-            }
-            // The check box column: x 12..21 from the leading edge (the glyphs keep their
-            // shape).
-            let gx = |x: f32| if rtl { x + w - 33.0 } else { x };
-            if checked && matches!(e, MenuEntry::Radio(..)) {
-                // Measured 4×4 bullet at rel x 15..18, slot rows 9..12 (ink over #2c).
-                const BULLET: [[u8; 4]; 4] = [
-                    [0x54, 0xca, 0xd7, 0x54],
-                    [0xd7, 0xff, 0xff, 0xca],
-                    [0xca, 0xff, 0xff, 0xd7],
-                    [0x54, 0xd7, 0xca, 0x54],
-                ];
-                for (dy, row) in BULLET.iter().enumerate() {
-                    for (dx, v) in row.iter().enumerate() {
-                        let a = ((*v as f32 - 44.0) / (255.0 - 44.0) * 255.0).round() as u8;
-                        let c = Color32::from_rgba_unmultiplied(glyph.r(), glyph.g(), glyph.b(), a);
-                        px(&painter, gx(o.x + 15.0 + dx as f32), y + 9.0 + dy as f32, c);
-                    }
+            } else {
+                let drawn = text_font(&painter, winui::segoe(), o.x + 38.0, y + 14.0, &t, color);
+                // The shortcut at the trailing edge, in the menu's quieter ink.
+                if let Some(k) = keys {
+                    winui::text_right(
+                        &painter,
+                        o.x + w - 24.0,
+                        y + 14.0,
+                        &key_label(k),
+                        TEXT_DISABLED_MENU(),
+                    );
                 }
-            } else if checked {
-                painter.line(
-                    vec![
-                        pos2(gx(o.x + 12.5), y + 11.5),
-                        pos2(gx(o.x + 15.5), y + 14.5),
-                        pos2(gx(o.x + 20.5), y + 8.5),
-                    ],
-                    Stroke::new(1.3, glyph),
-                );
+                // Underlined mnemonics: always in dark mode, once the keyboard is in use in light.
+                if let Some(m) = mn
+                    && cues(ctx)
+                {
+                    let (x0, x1) = winui::char_span(&painter, &winui::segoe(), &t, m, drawn);
+                    fill(&painter, x0, y + 16.0, x1, y + 16.0, color);
+                }
+                // The check box column: x 12..21 from the leading edge (the glyphs keep their
+                // shape).
+                let gx = |x: f32| if rtl { x + w - 33.0 } else { x };
+                if checked && matches!(e, MenuEntry::Radio(..) | MenuEntry::Position(..)) {
+                    // Measured 4×4 bullet at rel x 15..18, slot rows 9..12 (ink over #2c).
+                    const BULLET: [[u8; 4]; 4] = [
+                        [0x54, 0xca, 0xd7, 0x54],
+                        [0xd7, 0xff, 0xff, 0xca],
+                        [0xca, 0xff, 0xff, 0xd7],
+                        [0x54, 0xd7, 0xca, 0x54],
+                    ];
+                    for (dy, row) in BULLET.iter().enumerate() {
+                        for (dx, v) in row.iter().enumerate() {
+                            let a = ((*v as f32 - 44.0) / (255.0 - 44.0) * 255.0).round() as u8;
+                            let c =
+                                Color32::from_rgba_unmultiplied(glyph.r(), glyph.g(), glyph.b(), a);
+                            px(&painter, gx(o.x + 15.0 + dx as f32), y + 9.0 + dy as f32, c);
+                        }
+                    }
+                } else if checked {
+                    painter.line(
+                        vec![
+                            pos2(gx(o.x + 12.5), y + 11.5),
+                            pos2(gx(o.x + 15.5), y + 14.5),
+                            pos2(gx(o.x + 20.5), y + 8.5),
+                        ],
+                        Stroke::new(1.3, glyph),
+                    );
+                }
             }
             match e {
                 MenuEntry::Sub(..) => {
@@ -1785,7 +1861,9 @@ fn popup_level<C: Clone>(
                         sub_at = Some((i, y - o.y));
                     }
                 }
-                MenuEntry::Item(_, c, ..) | MenuEntry::Radio(_, c, ..) => {
+                MenuEntry::Item(_, c, ..)
+                | MenuEntry::Radio(_, c, ..)
+                | MenuEntry::Position(_, c, ..) => {
                     // The pointer on another item of the root closes an open submenu at once
                     // (#579), unless it is crossing the item on its way into the submenu
                     // (diagonally): then after Windows' menu delay, if it rests there.
@@ -1825,7 +1903,7 @@ fn popup_level<C: Clone>(
                 }
                 MenuEntry::Sep => {}
             }
-            y += SLOT;
+            y += advance;
         }
     });
     if styled {
@@ -3080,6 +3158,34 @@ mod tests {
     /// entry lit) until the pointer had rested 0.35 s on one item, so never while it moved on.
     /// Crossing an item on the way into the submenu keeps it.
     #[test]
+    fn queue_positions_share_three_rows_and_hit_their_own_cells() {
+        use super::{SEP, SLOT, label};
+        use egui::Pos2;
+        let mut entries = vec![MenuEntry::Sub("Priority", true, vec![]), MenuEntry::Sep];
+        entries
+            .extend((1u8..=9).map(|n| MenuEntry::Position(label(&n.to_string()), n, true, n == 4)));
+        entries.push(MenuEntry::Sep);
+        entries.push(MenuEntry::Item("Clear tag", 0, true, false));
+        let top = 3.0 + SLOT + SEP;
+        for i in 0..9 {
+            let at = pos2(
+                26.0 + (i % 3) as f32 * 40.0,
+                top + (i / 3) as f32 * SLOT + SLOT * 0.5,
+            );
+            assert_eq!(item_at(&entries, Pos2::ZERO, 132.0, at), Some(i + 2));
+        }
+        assert_eq!(
+            item_at(
+                &entries,
+                Pos2::ZERO,
+                132.0,
+                pos2(64., top + 3.5 * SLOT + SEP)
+            ),
+            Some(12)
+        );
+    }
+
+    #[test]
     fn the_pointer_on_another_item_closes_the_submenu_at_once() {
         // Labels through names, so tools/i18n/extract.py doesn't take them for texts to translate.
         let [rss, show_drop, import, file, exit] = [
@@ -3779,7 +3885,7 @@ mod orbit_menu_placement_tests {
                 &entries,
                 &|_| None,
             );
-            let _ = ctx.end_pass();
+            ctx.end_pass().textures_delta.clear();
             res
         };
 
@@ -3788,7 +3894,7 @@ mod orbit_menu_placement_tests {
         // Simulate 3 secondary viewport passes advancing global cumulative_pass_nr.
         for _ in 0..3 {
             ctx.begin_pass(egui::RawInput::default());
-            let _ = ctx.end_pass();
+            ctx.end_pass().textures_delta.clear();
         }
         // Frame 2: outside click should dismiss immediately (not reset first = true).
         let click = egui::Event::PointerButton {

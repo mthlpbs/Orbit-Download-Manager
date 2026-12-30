@@ -4445,6 +4445,55 @@ struct TaskbarVtbl {
     _mark_fullscreen_window: usize,
     set_progress_value: unsafe extern "system" fn(*mut c_void, HWND, u64, u64) -> i32,
     set_progress_state: unsafe extern "system" fn(*mut c_void, HWND, u32) -> i32,
+    _register_tab: usize,
+    _unregister_tab: usize,
+    _set_tab_order: usize,
+    _set_tab_active: usize,
+    _thumb_bar_add_buttons: usize,
+    _thumb_bar_update_buttons: usize,
+    _thumb_bar_set_image_list: usize,
+    set_overlay_icon: unsafe extern "system" fn(
+        *mut c_void,
+        HWND,
+        windows_sys::Win32::UI::WindowsAndMessaging::HICON,
+        *const u16,
+    ) -> i32,
+}
+
+/// Taskbar button progress state (mirrors Windows `TBPF_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskbarState {
+    None,
+    /// Green progress bar, 0..=1000.
+    Normal(u32),
+    /// Pulsing indeterminate progress bar.
+    Indeterminate,
+    /// Red error bar, 0..=1000.
+    Error(u32),
+    /// Amber paused bar, 0..=1000.
+    Paused(u32),
+}
+
+/// Color of the circular overlay badge shown on the pinned taskbar icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeColor {
+    Completed,
+    Red,
+}
+
+/// Overlay badge displayed on the main window's taskbar icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskbarBadge {
+    pub count: u32,
+    pub color: BadgeColor,
+}
+
+/// Live batch status displayed in the Windows Jump List "Task" category.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpListBatch {
+    pub downloaded: u32,
+    pub downloading: u32,
+    pub failed: u32,
 }
 
 /// The taskbar object, created on first use on the UI thread.
@@ -4452,9 +4501,50 @@ struct Taskbar {
     obj: *mut *const TaskbarVtbl,
 }
 
+/// Cached overlay icon state for the main taskbar button.
+#[derive(Default)]
+struct BadgeCache {
+    window: isize,
+    button_generation: u64,
+    shown: Option<Option<TaskbarBadge>>,
+    icon: isize,
+}
+
+impl Drop for BadgeCache {
+    fn drop(&mut self) {
+        if self.icon != 0 {
+            // SAFETY: owned HICON created by CreateIcon.
+            unsafe { DestroyIcon(self.icon as _) };
+            self.icon = 0;
+        }
+    }
+}
+
+/// Owned shell file icons assigned to a progress window's HWND (`WM_SETICON`).
+struct WindowFileIcons {
+    ext: String,
+    small: isize,
+    big: isize,
+}
+
+impl Drop for WindowFileIcons {
+    fn drop(&mut self) {
+        unsafe {
+            if self.small != 0 {
+                DestroyIcon(self.small as _);
+            }
+            if self.big != 0 {
+                DestroyIcon(self.big as _);
+            }
+        }
+    }
+}
+
 thread_local! {
     static TASKBAR: std::cell::RefCell<Option<Taskbar>> = const { std::cell::RefCell::new(None) };
     static MAIN_TASKBAR: std::cell::RefCell<TaskbarProgress> = const { std::cell::RefCell::new(TaskbarProgress::new()) };
+    static MAIN_BADGE: std::cell::RefCell<BadgeCache> = const { std::cell::RefCell::new(BadgeCache { window: 0, button_generation: 0, shown: None, icon: 0 }) };
+    static WINDOW_FILE_ICONS: std::cell::RefCell<std::collections::HashMap<isize, WindowFileIcons>> = Default::default();
     // No borrow survives a shell call: its nested message loop can recreate a button.
     static TASKBAR_BUTTONS: std::cell::RefCell<(u64, std::collections::HashMap<isize, u64>)> = Default::default();
 }
@@ -4475,7 +4565,7 @@ fn taskbar_button_created_message() -> u32 {
 #[derive(Default)]
 pub struct TaskbarProgress {
     window: isize,
-    shown: Option<Option<u32>>,
+    shown: Option<TaskbarState>,
     button_generation: u64,
 }
 
@@ -4495,6 +4585,10 @@ impl TaskbarProgress {
     /// A vanished viewport has nothing to clear. Its old HWND may already belong to another
     /// window of this process, so do not send to it while forgetting the binding.
     pub fn window_gone(&mut self) {
+        if self.window != 0 {
+            let old = self.window;
+            let _ = WINDOW_FILE_ICONS.try_with(|m| m.borrow_mut().remove(&old));
+        }
         self.window = 0;
         self.shown = None;
         self.button_generation = 0;
@@ -4506,7 +4600,19 @@ impl TaskbarProgress {
 
     fn set_window_with(&mut self, window: isize, mut send: impl FnMut(isize, Option<u32>) -> bool) {
         if self.window != window {
-            self.update_with(None, &mut send);
+            let old = self.window;
+            self.update_state_with(TaskbarState::None, |w, st| {
+                let v = match st {
+                    TaskbarState::Normal(v) | TaskbarState::Error(v) | TaskbarState::Paused(v) => {
+                        Some(v)
+                    }
+                    TaskbarState::None | TaskbarState::Indeterminate => None,
+                };
+                send(w, v)
+            });
+            if old != 0 {
+                let _ = WINDOW_FILE_ICONS.try_with(|m| m.borrow_mut().remove(&old));
+            }
             self.window = window;
             self.shown = None;
             self.button_generation = 0;
@@ -4515,13 +4621,43 @@ impl TaskbarProgress {
 
     /// Only changed values or recreated buttons reach the shell; failed calls are retried.
     pub fn update(&mut self, progress: Option<f64>) {
-        self.update_with(progress, write_taskbar_progress);
+        let state = match progress {
+            Some(p) => TaskbarState::Normal((p.clamp(0.0, 1.0) * 1000.0).round() as u32),
+            None => TaskbarState::None,
+        };
+        self.update_state(state);
     }
 
+    /// Update the window's taskbar indicator with an explicit [`TaskbarState`].
+    pub fn update_state(&mut self, state: TaskbarState) {
+        self.update_state_with(state, write_taskbar_state);
+    }
+
+    #[cfg(test)]
     fn update_with(
         &mut self,
         progress: Option<f64>,
         mut send: impl FnMut(isize, Option<u32>) -> bool,
+    ) {
+        let state = match progress {
+            Some(p) => TaskbarState::Normal((p.clamp(0.0, 1.0) * 1000.0).round() as u32),
+            None => TaskbarState::None,
+        };
+        self.update_state_with(state, |w, st| {
+            let v = match st {
+                TaskbarState::Normal(v) | TaskbarState::Error(v) | TaskbarState::Paused(v) => {
+                    Some(v)
+                }
+                TaskbarState::None | TaskbarState::Indeterminate => None,
+            };
+            send(w, v)
+        });
+    }
+
+    fn update_state_with(
+        &mut self,
+        state: TaskbarState,
+        mut send: impl FnMut(isize, TaskbarState) -> bool,
     ) {
         // The main cache can be dropped after the notification storage during thread exit.
         let generation = TASKBAR_BUTTONS
@@ -4532,20 +4668,24 @@ impl TaskbarProgress {
             // Take the generation before send: a notification during COM must survive it.
             self.button_generation = generation;
         }
-        let value = progress.map(|p| (p.clamp(0.0, 1.0) * 1000.0).round() as u32);
-        if self.window != 0 && self.shown != Some(value) && send(self.window, value) {
-            self.shown = Some(value);
+        if self.window != 0 && self.shown != Some(state) && send(self.window, state) {
+            self.shown = Some(state);
         }
     }
 }
 
 impl Drop for TaskbarProgress {
     fn drop(&mut self) {
-        self.update(None);
+        self.update_state(TaskbarState::None);
+        if self.window != 0 {
+            let old = self.window;
+            let _ = WINDOW_FILE_ICONS.try_with(|m| m.borrow_mut().remove(&old));
+        }
     }
 }
 
 /// Aggregate progress on the main window; per-download windows own their own cache and handle.
+#[allow(dead_code)]
 pub fn taskbar_progress(title: &str, progress: Option<f64>) {
     if let Some(hwnd) = find_own_window(title) {
         MAIN_TASKBAR.with_borrow_mut(|bar| {
@@ -4555,67 +4695,908 @@ pub fn taskbar_progress(title: &str, progress: Option<f64>) {
     }
 }
 
-fn write_taskbar_progress(window: isize, value: Option<u32>) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
-    let hwnd = window as HWND;
-    let mut pid = 0;
-    // SAFETY: queries accepting any handle; pid is a writable local. A closed or foreign
-    // window has no indicator of ours to clear, even if Windows recycled the bound handle.
-    if unsafe { IsWindow(hwnd) } == 0
-        || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
-        || pid != unsafe { GetCurrentProcessId() }
-    {
-        return true;
+/// Aggregate [`TaskbarState`] on the main window's taskbar button.
+pub fn taskbar_progress_state(title: &str, state: TaskbarState) {
+    if let Some(hwnd) = find_own_window(title) {
+        MAIN_TASKBAR.with_borrow_mut(|bar| {
+            bar.set_window(hwnd as isize);
+            bar.update_state(state);
+        });
     }
+}
+
+fn ensure_taskbar_obj(slot: &mut Option<Taskbar>) -> Option<*mut *const TaskbarVtbl> {
     use windows_sys::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     };
     use windows_sys::core::GUID;
     const CLSID_TASKBARLIST: GUID = GUID::from_u128(0x56fdf344_fd6d_11d0_958a_006097c9a090);
     const IID_ITASKBARLIST3: GUID = GUID::from_u128(0xea1afb91_9e28_4b86_90e9_9e9f8a5eefaf);
+    if slot.is_none() {
+        let mut obj: *mut c_void = std::ptr::null_mut();
+        // SAFETY: COM on the UI thread (a second CoInitializeEx is harmless); the out
+        // pointer receives an ITaskbarList3 on success, checked before use.
+        unsafe {
+            CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+            let hr = CoCreateInstance(
+                &CLSID_TASKBARLIST,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ITASKBARLIST3,
+                &mut obj,
+            );
+            if hr < 0 || obj.is_null() {
+                return None;
+            }
+            let tb = obj as *mut *const TaskbarVtbl;
+            ((**tb).hr_init)(obj);
+            *slot = Some(Taskbar { obj: tb });
+        }
+    }
+    slot.as_ref().map(|tb| tb.obj)
+}
+
+fn is_own_live_window(window: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+    let hwnd = window as HWND;
+    let mut pid = 0;
+    // SAFETY: queries accepting any handle; pid is a writable local.
+    unsafe {
+        IsWindow(hwnd) != 0
+            && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+            && pid == GetCurrentProcessId()
+    }
+}
+
+fn write_taskbar_progress(window: isize, value: Option<u32>) -> bool {
+    let state = match value {
+        Some(v) => TaskbarState::Normal(v),
+        None => TaskbarState::None,
+    };
+    write_taskbar_state(window, state)
+}
+
+fn write_taskbar_state(window: isize, state: TaskbarState) -> bool {
+    if !is_own_live_window(window) {
+        return true;
+    }
+    let hwnd = window as HWND;
     const TBPF_NOPROGRESS: u32 = 0;
+    const TBPF_INDETERMINATE: u32 = 1;
     const TBPF_NORMAL: u32 = 2;
+    const TBPF_ERROR: u32 = 4;
+    const TBPF_PAUSED: u32 = 8;
     TASKBAR
         .try_with(|cell| {
             let mut slot = cell.borrow_mut();
-            if slot.is_none() {
-                let mut obj: *mut c_void = std::ptr::null_mut();
-                // SAFETY: COM on the UI thread (a second CoInitializeEx is harmless); the out
-                // pointer receives an ITaskbarList3 on success, checked before use.
-                unsafe {
-                    CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
-                    let hr = CoCreateInstance(
-                        &CLSID_TASKBARLIST,
-                        std::ptr::null_mut(),
-                        CLSCTX_INPROC_SERVER,
-                        &IID_ITASKBARLIST3,
-                        &mut obj,
-                    );
-                    if hr < 0 || obj.is_null() {
-                        return false;
-                    }
-                    let tb = obj as *mut *const TaskbarVtbl;
-                    ((**tb).hr_init)(obj);
-                    *slot = Some(Taskbar { obj: tb });
-                }
-            }
-            let Some(tb) = slot.as_mut() else {
+            let Some(tb) = ensure_taskbar_obj(&mut slot) else {
                 return false;
             };
-            // SAFETY: `obj` is a live ITaskbarList3 (never released: it lives as long as the UI
-            // thread); the calls match the vtable above.
+            // SAFETY: `tb` is a live ITaskbarList3; the calls match the vtable above.
             unsafe {
-                let this = tb.obj as *mut c_void;
-                match value {
-                    Some(v) => {
-                        ((**tb.obj).set_progress_state)(this, hwnd, TBPF_NORMAL) >= 0
-                            && ((**tb.obj).set_progress_value)(this, hwnd, u64::from(v), 1000) >= 0
+                let this = tb as *mut c_void;
+                match state {
+                    TaskbarState::None => {
+                        ((**tb).set_progress_state)(this, hwnd, TBPF_NOPROGRESS) >= 0
                     }
-                    None => ((**tb.obj).set_progress_state)(this, hwnd, TBPF_NOPROGRESS) >= 0,
+                    TaskbarState::Indeterminate => {
+                        ((**tb).set_progress_state)(this, hwnd, TBPF_INDETERMINATE) >= 0
+                    }
+                    TaskbarState::Normal(v) => {
+                        ((**tb).set_progress_state)(this, hwnd, TBPF_NORMAL) >= 0
+                            && ((**tb).set_progress_value)(this, hwnd, u64::from(v.min(1000)), 1000)
+                                >= 0
+                    }
+                    TaskbarState::Error(v) => {
+                        ((**tb).set_progress_state)(this, hwnd, TBPF_ERROR) >= 0
+                            && ((**tb).set_progress_value)(this, hwnd, u64::from(v.min(1000)), 1000)
+                                >= 0
+                    }
+                    TaskbarState::Paused(v) => {
+                        ((**tb).set_progress_state)(this, hwnd, TBPF_PAUSED) >= 0
+                            && ((**tb).set_progress_value)(this, hwnd, u64::from(v.min(1000)), 1000)
+                                >= 0
+                    }
                 }
             }
         })
         .unwrap_or(false)
+}
+
+/// Draw Segoe UI at four times the icon size, then center the ink (not the
+/// font's line box). The Windows taskbar may shrink this again to 16 pixels.
+fn badge_ink(label: &str) -> [u8; 32 * 32] {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    const SIDE: usize = 128;
+    let mut ink = [0u8; 1024];
+    let face = wide_z("Segoe UI");
+    let size = match label.len() {
+        1 => 101,
+        2 => 80,
+        _ => 56,
+    };
+    let wide = wide_z(label);
+    // SAFETY: all handles are private to this DC. The DIB is selected only while
+    // rendering, flushed before reading and released after restoring the old objects.
+    unsafe {
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        if dc.is_null() {
+            return ink;
+        }
+        let mut bmi: BITMAPINFO = zeroed();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = SIDE as i32;
+        bmi.bmiHeader.biHeight = -(SIDE as i32);
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        let mut bits = std::ptr::null_mut();
+        let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let font = CreateFontW(-size, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, face.as_ptr());
+        if !dib.is_null() && !font.is_null() && !bits.is_null() {
+            let old_dib = SelectObject(dc, dib);
+            let old_font = SelectObject(dc, font);
+            std::ptr::write_bytes(bits.cast::<u8>(), 0, SIDE * SIDE * 4);
+            SetTextColor(dc, 0xffffff);
+            SetBkColor(dc, 0);
+            TextOutW(dc, 0, 0, wide.as_ptr(), label.len() as i32);
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts(bits.cast::<u32>(), SIDE * SIDE);
+            let (mut l, mut r, mut t, mut b) = (128, 0, 128, 0);
+            for (n, &px) in pixels.iter().enumerate() {
+                if px & 255 != 0 {
+                    let (x, y) = ((n % SIDE) as i32, (n / SIDE) as i32);
+                    l = l.min(x);
+                    r = r.max(x);
+                    t = t.min(y);
+                    b = b.max(y);
+                }
+            }
+            for (n, v) in ink.iter_mut().enumerate() {
+                let x = (n % 32) as i32 * 4 + (l + r - 127) / 2;
+                let y = (n / 32) as i32 * 4 + (t + b - 127) / 2;
+                let mut sum = 0;
+                for yy in y..y + 4 {
+                    for xx in x..x + 4 {
+                        if (0..128).contains(&xx) && (0..128).contains(&yy) {
+                            sum += pixels[yy as usize * SIDE + xx as usize] & 255;
+                        }
+                    }
+                }
+                *v = (sum / 16) as u8;
+            }
+            SelectObject(dc, old_font);
+            SelectObject(dc, old_dib);
+        }
+        if !font.is_null() {
+            DeleteObject(font);
+        }
+        if !dib.is_null() {
+            DeleteObject(dib);
+        }
+        DeleteDC(dc);
+    }
+    ink
+}
+
+pub fn render_badge_rgba(badge: TaskbarBadge) -> Vec<u8> {
+    let color = match badge.color {
+        BadgeColor::Completed => [36, 37, 46],
+        BadgeColor::Red => [185, 36, 49],
+    };
+    let label = if badge.count > 99 {
+        "99+".to_string()
+    } else {
+        badge.count.to_string()
+    };
+    let mut rgba = Vec::with_capacity(4096);
+    for (n, coverage) in badge_ink(&label).into_iter().enumerate() {
+        let x = (n % 32) as f32 - 15.5;
+        let y = (n / 32) as f32 - 15.5;
+        let alpha = (16.5 - x.hypot(y)).clamp(0.0, 1.0);
+        for c in color {
+            rgba.push((c as f32 + (255 - c) as f32 * coverage as f32 / 255.0).round() as u8);
+        }
+        rgba.push((alpha * 255.0).round() as u8);
+    }
+    rgba
+}
+
+fn create_hicon_from_rgba(rgba: &[u8], size: u32) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::CreateIcon;
+    let side = size as usize;
+    if side == 0 || rgba.len() != side * side * 4 {
+        return 0;
+    }
+    let bgra: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    let row = side.div_ceil(16) * 2;
+    let mut mask = vec![0u8; row * side];
+    for (i, p) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        if p[3] == 0 {
+            let (y, x) = (i / side, i % side);
+            mask[y * row + x / 8] |= 0x80 >> (x % 8);
+        }
+    }
+    // SAFETY: buffers match the requested dimensions and live for the duration of the call.
+    let icon = unsafe {
+        CreateIcon(
+            std::ptr::null_mut(),
+            size as i32,
+            size as i32,
+            1,
+            32,
+            mask.as_ptr(),
+            bgra.as_ptr(),
+        )
+    };
+    icon as isize
+}
+
+/// Set or clear the circular overlay badge on the main window's taskbar icon.
+pub fn set_taskbar_badge(title: &str, badge: Option<TaskbarBadge>) {
+    let Some(hwnd) = find_own_window(title) else {
+        return;
+    };
+    let window = hwnd as isize;
+    if !is_own_live_window(window) {
+        return;
+    }
+    let generation = TASKBAR_BUTTONS
+        .try_with(|buttons| buttons.borrow().1.get(&window).copied().unwrap_or(0))
+        .unwrap_or(0);
+    let need = MAIN_BADGE.with_borrow(|c| {
+        c.window != window || c.button_generation != generation || c.shown != Some(badge)
+    });
+    if !need {
+        return;
+    }
+    let new_icon = match badge {
+        Some(b) => {
+            let rgba = render_badge_rgba(b);
+            let h = create_hicon_from_rgba(&rgba, 32);
+            if h == 0 {
+                return;
+            }
+            h
+        }
+        None => 0,
+    };
+    let desc: Vec<u16> = match badge {
+        Some(b) => {
+            let text = match b.color {
+                BadgeColor::Completed => format!("{} downloaded", b.count),
+                BadgeColor::Red => format!("{} failed", b.count),
+            };
+            text.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        None => vec![0],
+    };
+    let ok = TASKBAR
+        .try_with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let Some(tb) = ensure_taskbar_obj(&mut slot) else {
+                return false;
+            };
+            // SAFETY: `tb` is a live ITaskbarList3; `desc` is NUL-terminated for the call.
+            unsafe {
+                let this = tb as *mut c_void;
+                let hicon = new_icon as windows_sys::Win32::UI::WindowsAndMessaging::HICON;
+                ((**tb).set_overlay_icon)(this, hwnd, hicon, desc.as_ptr()) >= 0
+            }
+        })
+        .unwrap_or(false);
+    if ok {
+        MAIN_BADGE.with_borrow_mut(|c| {
+            let old = c.icon;
+            c.window = window;
+            c.button_generation = generation;
+            c.shown = Some(badge);
+            c.icon = new_icon;
+            if old != 0 {
+                // SAFETY: old icon is no longer referenced by the taskbar.
+                unsafe { DestroyIcon(old as _) };
+            }
+        });
+    } else if new_icon != 0 {
+        // SAFETY: call failed; free the unused icon we just created.
+        unsafe { DestroyIcon(new_icon as _) };
+    }
+}
+
+/// Apply the Windows shell file-type icon matching `file_name` to a progress window's HWND.
+pub fn set_window_file_icon(window: isize, file_name: &str) {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+    use windows_sys::Win32::UI::Shell::{SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON,
+    };
+    if !is_own_live_window(window) {
+        return;
+    }
+    let ext = std::path::Path::new(file_name)
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
+        .unwrap_or_default();
+    let already = WINDOW_FILE_ICONS
+        .try_with(|m| m.borrow().get(&window).is_some_and(|e| e.ext == ext))
+        .unwrap_or(false);
+    if already {
+        return;
+    }
+    let lookup_name = if ext.is_empty() { "file" } else { ext.as_str() };
+    let wide: Vec<u16> = lookup_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let fetch = |flags: u32| -> isize {
+        // SAFETY: `wide` is NUL-terminated; SHFILEINFOW is zero-initialized.
+        unsafe {
+            let mut info: SHFILEINFOW = zeroed();
+            let ok = SHGetFileInfoW(
+                wide.as_ptr(),
+                FILE_ATTRIBUTE_NORMAL,
+                &mut info,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | flags,
+            );
+            if ok != 0 { info.hIcon as isize } else { 0 }
+        }
+    };
+    let small = fetch(SHGFI_SMALLICON);
+    let big = fetch(SHGFI_LARGEICON);
+    if small == 0 && big == 0 {
+        return;
+    }
+    let hwnd = window as HWND;
+    // SAFETY: our own live window on the UI thread; icon handles are kept alive in WINDOW_FILE_ICONS.
+    unsafe {
+        if small != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small);
+        }
+        if big != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big);
+        }
+    }
+    let _ = WINDOW_FILE_ICONS.try_with(|m| {
+        m.borrow_mut()
+            .insert(window, WindowFileIcons { ext, small, big });
+    });
+}
+
+/// Show a window minimized in the taskbar without restoring it or stealing keyboard focus.
+pub fn show_minimized_no_activate(window: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindow};
+    if !is_own_live_window(window) {
+        return;
+    }
+    // SAFETY: our own live window on the UI thread.
+    unsafe {
+        ShowWindow(window as HWND, SW_SHOWMINNOACTIVE);
+    }
+}
+
+/// Returns `(is_focused, is_minimized)` for the main window even while minimized.
+pub fn main_window_focus_state() -> (bool, bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic};
+    let hwnd = MAIN_WINDOW.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+    if hwnd.is_null() {
+        return (false, false);
+    }
+    // SAFETY: plain queries on our main window handle.
+    unsafe { (GetForegroundWindow() == hwnd, IsIconic(hwnd) != 0) }
+}
+
+// ---- Windows Jump List (ICustomDestinationList) --------------------------------------------
+
+#[repr(C)]
+struct UnknownVtbl {
+    _query_interface: usize,
+    _add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+}
+
+#[repr(C)]
+struct CustomDestinationListVtbl {
+    _query_interface: usize,
+    _add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    _set_app_id: usize,
+    begin_list: unsafe extern "system" fn(
+        *mut c_void,
+        *mut u32,
+        *const windows_sys::core::GUID,
+        *mut *mut c_void,
+    ) -> i32,
+    append_category: unsafe extern "system" fn(*mut c_void, *const u16, *mut c_void) -> i32,
+    _append_known_category: usize,
+    add_user_tasks: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+    commit_list: unsafe extern "system" fn(*mut c_void) -> i32,
+    _get_removed_destinations: usize,
+    _delete_list: usize,
+    _abort_list: usize,
+}
+
+#[repr(C)]
+struct ObjectCollectionVtbl {
+    query_interface: unsafe extern "system" fn(
+        *mut c_void,
+        *const windows_sys::core::GUID,
+        *mut *mut c_void,
+    ) -> i32,
+    _add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32,
+    _get_at: usize,
+    add_object: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+    _add_from_array: usize,
+    _remove_object_at: usize,
+    _clear: usize,
+}
+
+#[repr(C)]
+struct ShellLinkWVtbl {
+    query_interface: unsafe extern "system" fn(
+        *mut c_void,
+        *const windows_sys::core::GUID,
+        *mut *mut c_void,
+    ) -> i32,
+    _add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    _get_path: usize,
+    _get_id_list: usize,
+    _set_id_list: usize,
+    _get_description: usize,
+    set_description: unsafe extern "system" fn(*mut c_void, *const u16) -> i32,
+    _get_working_directory: usize,
+    _set_working_directory: usize,
+    _get_arguments: usize,
+    set_arguments: unsafe extern "system" fn(*mut c_void, *const u16) -> i32,
+    _get_hotkey: usize,
+    _set_hotkey: usize,
+    _get_show_cmd: usize,
+    _set_show_cmd: usize,
+    _get_icon_location: usize,
+    set_icon_location: unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32,
+    _set_relative_path: usize,
+    _resolve: usize,
+    set_path: unsafe extern "system" fn(*mut c_void, *const u16) -> i32,
+}
+
+#[repr(C)]
+struct PropertyKey {
+    fmtid: windows_sys::core::GUID,
+    pid: u32,
+}
+
+#[repr(C)]
+struct PropVariant {
+    vt: u16,
+    reserved1: u16,
+    reserved2: u16,
+    reserved3: u16,
+    ptr: *mut c_void,
+    _pad: usize,
+}
+
+#[repr(C)]
+struct PropertyStoreVtbl {
+    _query_interface: usize,
+    _add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    _get_count: usize,
+    _get_at: usize,
+    _get_value: usize,
+    set_value:
+        unsafe extern "system" fn(*mut c_void, *const PropertyKey, *const PropVariant) -> i32,
+    commit: unsafe extern "system" fn(*mut c_void) -> i32,
+}
+
+unsafe fn com_release(obj: *mut c_void) {
+    if !obj.is_null() {
+        unsafe {
+            let vtbl = *(obj as *mut *const UnknownVtbl);
+            ((*vtbl).release)(obj);
+        }
+    }
+}
+
+fn wide_z(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn make_shell_link(exe: &str, args: &str, title: &str, desc: &str, icon: i32) -> *mut c_void {
+    use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows_sys::core::GUID;
+    const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
+    const IID_ISHELL_LINK_W: GUID = GUID::from_u128(0x000214f9_0000_0000_c000_000000000046);
+    const IID_IPROPERTY_STORE: GUID = GUID::from_u128(0x886d8eeb_8cf2_4446_8d02_cdba1dbdcf99);
+    const PKEY_TITLE: PropertyKey = PropertyKey {
+        fmtid: GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9),
+        pid: 2,
+    };
+    const VT_LPWSTR: u16 = 31;
+    let mut link: *mut c_void = std::ptr::null_mut();
+    unsafe {
+        let hr = CoCreateInstance(
+            &CLSID_SHELL_LINK,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_ISHELL_LINK_W,
+            &mut link,
+        );
+        if hr < 0 || link.is_null() {
+            return std::ptr::null_mut();
+        }
+        let vtbl = *(link as *mut *const ShellLinkWVtbl);
+        let w_exe = wide_z(exe);
+        let w_args = wide_z(args);
+        let w_desc = wide_z(desc);
+        let w_title = wide_z(title);
+        if ((*vtbl).set_path)(link, w_exe.as_ptr()) < 0
+            || ((*vtbl).set_arguments)(link, w_args.as_ptr()) < 0
+            || ((*vtbl).set_description)(link, w_desc.as_ptr()) < 0
+            || ((*vtbl).set_icon_location)(link, w_exe.as_ptr(), -icon) < 0
+        {
+            com_release(link);
+            return std::ptr::null_mut();
+        }
+        let mut store: *mut c_void = std::ptr::null_mut();
+        if ((*vtbl).query_interface)(link, &IID_IPROPERTY_STORE, &mut store) < 0 || store.is_null()
+        {
+            com_release(link);
+            return std::ptr::null_mut();
+        }
+        let svtbl = *(store as *mut *const PropertyStoreVtbl);
+        let pv = PropVariant {
+            vt: VT_LPWSTR,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            ptr: w_title.as_ptr() as *mut c_void,
+            _pad: 0,
+        };
+        let ok =
+            ((*svtbl).set_value)(store, &PKEY_TITLE, &pv) >= 0 && ((*svtbl).commit)(store) >= 0;
+        com_release(store);
+        if !ok {
+            com_release(link);
+            return std::ptr::null_mut();
+        }
+        link
+    }
+}
+
+fn new_object_collection() -> *mut c_void {
+    use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows_sys::core::GUID;
+    const CLSID_ENUM_OBJ_COLL: GUID = GUID::from_u128(0x2d3468c1_36a7_43b6_ac24_d3f02fd9607a);
+    const IID_IOBJECT_COLLECTION: GUID = GUID::from_u128(0x5632b1a4_e38a_400a_928a_d4cd63230295);
+    let mut coll: *mut c_void = std::ptr::null_mut();
+    unsafe {
+        let hr = CoCreateInstance(
+            &CLSID_ENUM_OBJ_COLL,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_IOBJECT_COLLECTION,
+            &mut coll,
+        );
+        if hr < 0 { std::ptr::null_mut() } else { coll }
+    }
+}
+
+fn collection_add_link(
+    coll: *mut c_void,
+    exe: &str,
+    args: &str,
+    title: &str,
+    desc: &str,
+    icon: i32,
+) {
+    let link = make_shell_link(exe, args, title, desc, icon);
+    if link.is_null() {
+        return;
+    }
+    unsafe {
+        let vtbl = *(coll as *mut *const ObjectCollectionVtbl);
+        let _ = ((*vtbl).add_object)(coll, link);
+        com_release(link);
+    }
+}
+
+fn collection_as_array(coll: *mut c_void) -> *mut c_void {
+    use windows_sys::core::GUID;
+    const IID_IOBJECT_ARRAY: GUID = GUID::from_u128(0x92ca9dcd_5622_4bba_a805_5e9f541bd8c9);
+    let mut arr: *mut c_void = std::ptr::null_mut();
+    unsafe {
+        let vtbl = *(coll as *mut *const ObjectCollectionVtbl);
+        if ((*vtbl).query_interface)(coll, &IID_IOBJECT_ARRAY, &mut arr) < 0 {
+            std::ptr::null_mut()
+        } else {
+            arr
+        }
+    }
+}
+
+struct JumpEntry {
+    title: String,
+    args: &'static str,
+    icon: i32,
+}
+
+fn jump_sections(batch: Option<&JumpListBatch>) -> Vec<(&'static str, Vec<JumpEntry>)> {
+    let mut sections = Vec::new();
+    // Windows identifies shell links by target and arguments. Each counter needs its
+    // own stable destination, even though all three bring the manager to the front.
+    if let Some(b) = batch {
+        sections.push((
+            "Task",
+            vec![
+                JumpEntry {
+                    title: format!("Downloading: {}", b.downloading),
+                    args: "/show downloads:active",
+                    icon: 5,
+                },
+                JumpEntry {
+                    title: format!("Downloaded: {}", b.downloaded),
+                    args: "/show downloads:complete",
+                    icon: 6,
+                },
+                JumpEntry {
+                    title: format!("Failed: {}", b.failed),
+                    args: "/show downloads:failed",
+                    icon: 7,
+                },
+            ],
+        ));
+    }
+    sections.push((
+        "Add Download",
+        [
+            ("URL", "/show addurl"),
+            ("Torrent file", "/show torrent-file"),
+            ("Video", "/show video-page"),
+            ("Batch download", "/show batch"),
+            ("Batch download from clipboard", "/show batch-clipboard"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (title, args))| JumpEntry {
+            title: title.into(),
+            args,
+            icon: i as i32,
+        })
+        .collect(),
+    ));
+    sections
+}
+
+fn apply_jump_list_com(batch: Option<&JumpListBatch>) {
+    use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows_sys::core::GUID;
+    const CLSID_DEST_LIST: GUID = GUID::from_u128(0x77f10cf0_3db5_4966_b520_b7c54fd35ed6);
+    const IID_ICUSTOM_DEST_LIST: GUID = GUID::from_u128(0x6332debf_87b5_4670_90c0_5e57b408a49e);
+    const IID_IOBJECT_ARRAY: GUID = GUID::from_u128(0x92ca9dcd_5622_4bba_a805_5e9f541bd8c9);
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let exe = exe_path.to_string_lossy().into_owned();
+    let base = if reg_dword_in(
+        windows_sys::Win32::System::Registry::HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "SystemUsesLightTheme",
+    ) == Some(0)
+    {
+        200
+    } else {
+        100
+    };
+    let sections = jump_sections(batch);
+    unsafe {
+        let mut list: *mut c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_DEST_LIST,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_ICUSTOM_DEST_LIST,
+            &mut list,
+        );
+        if hr < 0 || list.is_null() {
+            return;
+        }
+        let lvtbl = *(list as *mut *const CustomDestinationListVtbl);
+        let mut min_slots: u32 = 0;
+        let mut removed: *mut c_void = std::ptr::null_mut();
+        if ((*lvtbl).begin_list)(list, &mut min_slots, &IID_IOBJECT_ARRAY, &mut removed) < 0 {
+            com_release(list);
+            return;
+        }
+        com_release(removed);
+
+        // When Windows disables custom categories, submit a single ordered task list.
+        let fallback = new_object_collection();
+        for (name, entries) in sections {
+            let coll = new_object_collection();
+            if coll.is_null() {
+                continue;
+            }
+            for entry in &entries {
+                collection_add_link(
+                    coll,
+                    &exe,
+                    entry.args,
+                    &entry.title,
+                    &entry.title,
+                    base + entry.icon,
+                );
+            }
+            let arr = collection_as_array(coll);
+            let category = wide_z(name);
+            if (arr.is_null() || ((*lvtbl).append_category)(list, category.as_ptr(), arr) < 0)
+                && !fallback.is_null()
+            {
+                for entry in &entries {
+                    collection_add_link(
+                        fallback,
+                        &exe,
+                        entry.args,
+                        &entry.title,
+                        &entry.title,
+                        base + entry.icon,
+                    );
+                }
+            }
+            com_release(arr);
+            com_release(coll);
+        }
+        if !fallback.is_null() {
+            let arr = collection_as_array(fallback);
+            if !arr.is_null() {
+                let vt = *(fallback as *mut *const ObjectCollectionVtbl);
+                let mut count = 0;
+                if ((*vt).get_count)(fallback, &mut count) >= 0 && count > 0 {
+                    let _ = ((*lvtbl).add_user_tasks)(list, arr);
+                }
+                com_release(arr);
+            }
+            com_release(fallback);
+        }
+        let _ = ((*lvtbl).commit_list)(list);
+        com_release(list);
+    }
+}
+
+/// Update the Windows taskbar Jump List off the UI thread whenever the batch state changes.
+pub fn update_jump_list(batch: Option<JumpListBatch>) {
+    if crate::offscreen() || cfg!(test) {
+        return;
+    }
+    type Queue = (
+        std::sync::Mutex<Option<Option<JumpListBatch>>>,
+        std::sync::Condvar,
+    );
+    static LAST: std::sync::Mutex<Option<Option<JumpListBatch>>> = std::sync::Mutex::new(None);
+    static WORKER: std::sync::OnceLock<std::sync::Arc<Queue>> = std::sync::OnceLock::new();
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() == Some(&batch) {
+            return;
+        }
+        *last = Some(batch.clone());
+    }
+    let queue = WORKER.get_or_init(|| {
+        let q = std::sync::Arc::new((
+            std::sync::Mutex::new(None::<Option<JumpListBatch>>),
+            std::sync::Condvar::new(),
+        ));
+        let worker_q = q.clone();
+        let _ = std::thread::Builder::new()
+            .name("jump-list".into())
+            .spawn(move || {
+                use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+                // SAFETY: COM STA initialized once on this dedicated worker thread.
+                unsafe {
+                    CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+                }
+                loop {
+                    let next = {
+                        let (lock, cv) = &*worker_q;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.is_none() {
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        guard.take()
+                    };
+                    if let Some(state) = next {
+                        apply_jump_list_com(state.as_ref());
+                    }
+                }
+            });
+        q
+    });
+    let (lock, cv) = &**queue;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(batch);
+    cv.notify_one();
+}
+
+#[cfg(test)]
+mod jump_list_tests {
+    use super::*;
+
+    #[test]
+    fn status_precedes_actions_and_all_destinations_are_distinct() {
+        let idle = jump_sections(None);
+        assert_eq!(idle.len(), 1);
+        assert_eq!(idle[0].0, "Add Download");
+        assert_eq!(idle[0].1.len(), 5);
+        let batch = JumpListBatch {
+            downloading: 4,
+            downloaded: 12,
+            failed: 2,
+        };
+        let sections = jump_sections(Some(&batch));
+        assert_eq!(sections[0].0, "Task");
+        assert_eq!(sections[1].0, "Add Download");
+        assert_eq!(
+            sections[0]
+                .1
+                .iter()
+                .map(|e| e.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Downloading: 4", "Downloaded: 12", "Failed: 2"]
+        );
+        let mut args = std::collections::HashSet::new();
+        let mut icons = std::collections::HashSet::new();
+        for entry in sections.iter().flat_map(|(_, entries)| entries) {
+            assert!(args.insert(entry.args));
+            assert!(icons.insert(entry.icon));
+        }
+    }
+
+    #[test]
+    fn badge_rgba_draws_charcoal_and_red_circles() {
+        let green = render_badge_rgba(TaskbarBadge {
+            count: 3,
+            color: BadgeColor::Completed,
+        });
+        let red = render_badge_rgba(TaskbarBadge {
+            count: 2,
+            color: BadgeColor::Red,
+        });
+        assert_eq!(green.len(), 32 * 32 * 4);
+        assert_eq!(red.len(), 32 * 32 * 4);
+        assert!(
+            green
+                .chunks(4)
+                .any(|p| p[3] == 255 && p[2] > p[1] && p[1] < 60)
+        );
+        assert!(red.chunks(4).any(|p| p[3] == 255 && p[0] > p[1]));
+        // White digit pixels near center.
+        assert!(green.chunks(4).any(|p| p == [255, 255, 255, 255]));
+        // Transparent corners.
+        assert_eq!(green[3], 0);
+    }
+
+    #[test]
+    fn shell_link_builds_with_title_and_args() {
+        use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        unsafe {
+            CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        }
+        let exe = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let link = make_shell_link(&exe, "/show addurl", "URL", "Add download from URL", 100);
+        assert!(!link.is_null(), "make_shell_link failed");
+        unsafe {
+            com_release(link);
+        }
+    }
 }
 
 #[cfg(test)]

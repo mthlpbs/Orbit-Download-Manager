@@ -44,8 +44,8 @@
     notice.setAttribute("aria-atomic", "true");
     notice.style.cssText = "box-sizing:border-box;position:fixed;inset:auto 0 24px;margin:0 auto;"
       + "width:max-content;max-width:calc(100% - 32px);padding:10px 16px;border:0;"
-      + "border-radius:24px;background:#171920;color:#fff;font:14px/1.45 system-ui,sans-serif;"
-      + "box-shadow:0 4px 16px #0005;z-index:2147483647;pointer-events:none";
+      + "border-radius:24px;background:linear-gradient(145deg,#ffffff26,transparent 55%),#081425ce;backdrop-filter:blur(18px) saturate(150%);color:#fff;font:14px/1.45 system-ui,sans-serif;"
+      + "box-shadow:inset 0 1px #fff6,0 4px 16px #03112233;z-index:2147483647;pointer-events:none";
     host.attachShadow({ mode: "closed" }).append(notice);
     document.documentElement.append(host);
     feedbackHost = host;
@@ -66,6 +66,7 @@
   let patterns = [];
   // The app's Torrent settings leave .torrent files to the browser (#1058).
   let noTorrents = false;
+  let captureTorrents = true;
   const learn = (rules) => {
     noTorrents = Boolean(rules && rules.torrents === false);
     // As background.js typePatterns reads the list: names separated by spaces, `*` any run.
@@ -79,12 +80,13 @@
   };
   const onStorage = (changes, area) => {
     if (area !== "local") return;
+    if (changes.captureTorrents) captureTorrents = changes.captureTorrents.newValue !== false;
     if (SAFARI && changes.rules) learn(changes.rules.newValue);
     if (changes.skipKey) learnSkip(changes.skipKey.newValue);
   };
   ext.storage.onChanged.addListener(onStorage);
   if (SAFARI) {
-    ext.storage.local.get({ rules: null }).then((v) => learn(v.rules), () => {});
+    ext.storage.local.get({ rules: null, captureTorrents: true }).then((v) => { captureTorrents = v.captureTorrents !== false; learn(v.rules); }, () => {});
     // Safari's background script sees no downloads, so nothing else would ask the app for
     // Options' rules once they are old: changed types, or capture turned back on, would never
     // reach the stored copy this reads. Asked here, it refreshes them when stale (onStorage).
@@ -191,6 +193,7 @@
     // Safari: a plain click (or Cmd/Shift: a link opened elsewhere is held the same).
     if (SAFARI && e.type === "click" && e.button === 0 && patterns.length) {
       const type = typeOf(a);
+      if (!captureTorrents && /^torrent$/i.test(type)) return;
       if (type && !(noTorrents && /^torrent$/i.test(type)) && patterns.some((p) => p.test(type))) hold(e, a, a.href);
     }
   };

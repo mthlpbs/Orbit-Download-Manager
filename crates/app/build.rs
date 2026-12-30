@@ -31,6 +31,26 @@ fn main() {
                 "LegalCopyright",
                 "Copyright (C) 2026 Mithila Prabashwara. GPL-3.0-or-later.",
             );
+        // Shell links reference these groups by resource ID, independent of icon order.
+        for (i, name) in [
+            "url",
+            "torrent",
+            "video",
+            "batch",
+            "clipboard",
+            "downloading",
+            "downloaded",
+            "failed",
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (base, ink) in [(100, "black"), (200, "white")] {
+                let path = format!("assets/icons/jump/{name}-{ink}.ico");
+                println!("cargo:rerun-if-changed={path}");
+                res.set_icon_with_id(&path, &(base + i).to_string());
+            }
+        }
         if let Err(e) = res.compile() {
             // A missing resource compiler must not break the build; the window still sets
             // its icon at runtime.

@@ -259,12 +259,20 @@ impl Glide {
     }
 }
 
-/// A stopped, failed or finished transfer must not leave a green indicator behind.
+/// Map a download's state to its taskbar progress bar appearance.
 #[cfg(windows)]
-fn taskbar_fraction(item: &Item) -> Option<f64> {
-    (item.status == Status::Downloading)
-        .then(|| item.fraction())
-        .flatten()
+fn taskbar_state(item: &Item) -> crate::win32::TaskbarState {
+    use crate::win32::TaskbarState;
+    let permille = |f: f64| (f.clamp(0.0, 1.0) * 1000.0).round() as u32;
+    match item.status {
+        Status::Downloading => match item.fraction() {
+            Some(f) => TaskbarState::Normal(permille(f)),
+            None => TaskbarState::Indeterminate,
+        },
+        Status::Stopped => TaskbarState::Paused(item.fraction().map_or(0, permille)),
+        Status::Error => TaskbarState::Error(1000),
+        Status::Queued | Status::Complete => TaskbarState::None,
+    }
 }
 
 pub struct Progress {
@@ -398,7 +406,8 @@ impl Progress {
     /// Updated by the clock too, while the main window is minimized and draws no UI.
     #[cfg(windows)]
     pub fn update_taskbar(&mut self, item: Option<&Item>) {
-        self.taskbar.update(item.and_then(taskbar_fraction));
+        self.taskbar
+            .update_state(item.map_or(crate::win32::TaskbarState::None, taskbar_state));
     }
 
     #[cfg(windows)]
@@ -543,17 +552,10 @@ impl Progress {
                 .inner;
             // Its menu opened from the keyboard, said to screen readers (#328).
             crate::chrome::tell_screen_readers(ui.ctx());
+            #[cfg(not(windows))]
             if self.start_minimized {
-                #[cfg(windows)]
-                if hwnd.is_some() {
-                    crate::dialogs::minimize(ui.ctx(), hwnd);
-                    self.start_minimized = false;
-                }
-                #[cfg(not(windows))]
-                {
-                    crate::dialogs::minimize(ui.ctx(), hwnd);
-                    self.start_minimized = false;
-                }
+                crate::dialogs::minimize(ui.ctx(), hwnd);
+                self.start_minimized = false;
             }
             if close {
                 return Action::Close;
@@ -605,9 +607,25 @@ impl Progress {
             }
         }
         let closing = matches!(action, Action::Close | Action::Cancel | Action::Hide);
+        let mut activate = true;
         #[cfg(windows)]
-        if closing {
-            self.taskbar.set_window(0);
+        {
+            if let Some(h) = self.taskbar.window() {
+                crate::win32::set_window_file_icon(h, &item.file_name);
+                if !closing && self.start_minimized {
+                    crate::win32::show_minimized_no_activate(h);
+                    ctx.data_mut(|d| {
+                        d.insert_temp(key.with("shown"), true);
+                        d.insert_temp(key.with("theme"), crate::theme::dark_surface());
+                        d.insert_temp(key.with("front"), 30u32);
+                    });
+                    self.start_minimized = false;
+                    activate = false;
+                }
+            }
+            if closing {
+                self.taskbar.set_window(0);
+            }
         }
         crate::dialogs::keep_theme(
             ctx,
@@ -616,7 +634,7 @@ impl Progress {
             &title_now,
             crate::theme::dark_surface(),
             !closing,
-            true,
+            activate,
         );
         let action = match (action, self.pending_limit.take()) {
             (Action::None, Some((limit, remember))) => Action::Limit(limit, remember),
@@ -2500,6 +2518,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn taskbar_follows_only_a_running_download_with_a_known_size() {
+        use crate::win32::TaskbarState;
         let mut item = Item::new(
             7,
             "https://example.com/a".parse().unwrap(),
@@ -2509,23 +2528,22 @@ mod tests {
         item.size = Some(100);
         item.downloaded = 25;
         item.status = Status::Downloading;
-        assert_eq!(taskbar_fraction(&item), Some(0.25));
-        for status in [
-            Status::Queued,
-            Status::Stopped,
-            Status::Error,
-            Status::Complete,
-        ] {
-            item.status = status;
-            assert_eq!(taskbar_fraction(&item), None, "{status:?}");
-        }
+        assert_eq!(taskbar_state(&item), TaskbarState::Normal(250));
+        item.status = Status::Queued;
+        assert_eq!(taskbar_state(&item), TaskbarState::None, "Queued");
+        item.status = Status::Complete;
+        assert_eq!(taskbar_state(&item), TaskbarState::None, "Complete");
+        item.status = Status::Stopped;
+        assert_eq!(taskbar_state(&item), TaskbarState::Paused(250), "Stopped");
+        item.status = Status::Error;
+        assert_eq!(taskbar_state(&item), TaskbarState::Error(1000), "Error");
         item.status = Status::Downloading;
         item.size = None;
-        assert_eq!(taskbar_fraction(&item), None);
+        assert_eq!(taskbar_state(&item), TaskbarState::Indeterminate);
         item.size = Some(0);
-        assert_eq!(taskbar_fraction(&item), None);
+        assert_eq!(taskbar_state(&item), TaskbarState::Indeterminate);
         item.size = Some(100);
-        assert_eq!(taskbar_fraction(&item), Some(0.25), "resumed");
+        assert_eq!(taskbar_state(&item), TaskbarState::Normal(250), "resumed");
     }
 
     /// #1101: 16 or 32 connections in the table's 6 rows scroll as far as their last; fewer

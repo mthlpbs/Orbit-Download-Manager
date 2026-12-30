@@ -6444,16 +6444,6 @@ pub mod caption {
                 tile: vec2(15.0, 15.0),
                 ..windows
             },
-            CaptionLook::SwiftUi => Style {
-                button_w: 20.0,
-                close_w: 20.0,
-                end: 8.0,
-                circle: Some(12.0),
-                leading: true,
-                icon: false,
-                centred: true,
-                ..windows
-            },
         }
     }
 
@@ -6918,7 +6908,7 @@ pub mod caption {
                 let ctx = egui::Context::default();
                 ctx.set_pixels_per_point(scale);
                 let center = pos2(50.0, 50.0);
-                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     for fraction in [
                         0.0,
                         1e-12,
@@ -6942,6 +6932,7 @@ pub mod caption {
                         download_mark(ui.painter(), center, fraction);
                     }
                 });
+                output.textures_delta.clear();
                 let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
                 assert!(!primitives.is_empty());
                 // The base circle's antialiasing may extend by a physical pixel.

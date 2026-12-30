@@ -152,20 +152,20 @@ pub struct VideoDialog {
 }
 
 const WIDTH: f32 = 840.0;
-const HEIGHT: f32 = 614.0;
-const DETAIL_HEIGHT: f32 = 812.0;
+const HEIGHT: f32 = 536.0;
+const DETAIL_HEIGHT: f32 = 718.0;
 const DETAIL_LIST_MIN: f32 = 172.0;
 const DETAIL_LIST_MAX: f32 = 304.0;
 const DETAIL_GAP: f32 = 8.0;
-const FORMAT_BLOCK: f32 = 113.0;
-const EMBEDDING_AND_SAVE: f32 = 209.0;
+const FORMAT_BLOCK: f32 = 112.0;
+const EMBEDDING_AND_SAVE: f32 = 232.0;
 const BODY_GAP: f32 = 8.0;
 const LEFT: f32 = 21.0;
 const FIELD_X: f32 = 113.0;
 const RIGHT: f32 = WIDTH - LEFT;
 const COLUMN: f32 = (RIGHT - LEFT - 20.0) / 2.0;
 const FIELD: f32 = 80.0;
-const FOOTER: f32 = 57.0;
+const FOOTER: f32 = 48.0;
 
 /// What is installed in the tools folder: (folder, yt-dlp, ffmpeg).
 type Tools = (
@@ -468,6 +468,7 @@ impl VideoDialog {
     fn manual_profile(&self) -> Result<odm_tools::config::Profile, String> {
         let mut p = self.preferences.clone();
         p.embed_thumbnail = self.thumbnail && p.container != "webm";
+        p.embed_info_json &= self.sound_only() != Some(true);
         p.embed_chapters = self.chapters;
         p.embed_subtitles = self.embed;
         if !self.preferred_subtitles {
@@ -732,7 +733,16 @@ impl VideoDialog {
         if let Some(h) = &mut self.helpers {
             let outcome = h.show(ctx, rt);
             self.saved_cookies = h.take_saved_cookies();
-            if let Some((browser, profile)) = &self.saved_cookies {
+            if matches!(outcome, Outcome::Done(())) {
+                self.preferences = odm_tools::preferences::Preferences::read();
+                self.thumbnail = self.preferences.embed_thumbnail;
+                self.chapters = self.preferences.embed_chapters;
+                self.embed = self.preferences.embed_subtitles;
+                self.use_config = self.preferences.use_config;
+            }
+            if let Some((browser, profile)) = &self.saved_cookies
+                && (browser != &self.cookie_browser || profile != &self.cookie_profile)
+            {
                 self.cookie_browser.clone_from(browser);
                 self.cookie_profile.clone_from(profile);
                 self.looked_up.clear();
@@ -782,13 +792,14 @@ impl VideoDialog {
         let start_now = self.start_now.unwrap_or(true);
         if let Some(list) = &self.list {
             let merge = self.tools.as_ref().is_some_and(|t| t.2.is_some());
-            return Some(VideoOut::Many(list.add(
-                &folder,
-                merge,
-                start_now,
-                &self.context(),
-                self.category(),
-            )));
+            let mut add = list.add(&folder, merge, start_now, &self.context(), self.category());
+            let profile = self.manual_profile().ok()?;
+            add.profile = Some(if self.sound_only() == Some(true) {
+                audio_profile(profile)
+            } else {
+                profile
+            });
+            return Some(VideoOut::Many(add));
         }
         let page = url::Url::parse(self.page.trim()).ok()?;
         let c = self.current_choice()?;
@@ -1007,6 +1018,8 @@ impl VideoDialog {
         let busy = self.lookup.is_some() || self.install.is_some();
         let mut matched =
             (self.video.is_some() || self.list.is_some()) && self.page.trim() == self.looked_up;
+        let origin = o;
+        let o = origin + egui::vec2(0.0, 13.0);
         video_label(ui, o, 26.0, "Page address", true);
         let (look_x, look_w) =
             winui::buttons_to_right(&p, RIGHT, 8.0, &[("Fetch formats", 109.0)], 165.0)[0];
@@ -1088,7 +1101,18 @@ impl VideoDialog {
         .clicked()
             || (edit.has_focus() && can_look && winui::take_key(ui, egui::Key::Enter));
         let cookies_before = self.context().video_cookies;
-        let mut top = 72.0 + self.cookies_card(ui, o + egui::vec2(0.0, 72.0), !busy) + 16.0;
+        let cookies_end = 72.0 + self.cookies_card(ui, o + egui::vec2(0.0, 72.0), !busy);
+        let o = origin;
+        crate::options::group(
+            ui,
+            o,
+            10.0,
+            12.0,
+            WIDTH - 20.0,
+            cookies_end + 10.0,
+            "Source",
+        );
+        let mut top = cookies_end + 36.0;
         if cookies_before != self.context().video_cookies {
             matched = false;
             self.looked_up.clear();
@@ -1277,10 +1301,15 @@ impl VideoDialog {
         };
         self.format_card(ui, format, options);
         let embedding = settings + egui::vec2(0.0, if wide { 0.0 } else { FORMAT_BLOCK });
-        if !wide {
-            winui::etched_h(&p, settings.x, settings.y + 102.0, COLUMN);
-        }
-        section(&p, embedding, "Embedding", true);
+        crate::options::group(
+            ui,
+            embedding,
+            -9.0,
+            7.0,
+            COLUMN + 18.0,
+            147.0,
+            "FFmpeg processing",
+        );
         if !options || self.list.is_none() {
             self.subtitles_row(ui, embedding, options, ffmpeg.is_some());
         }
@@ -1293,10 +1322,52 @@ impl VideoDialog {
             options && ffmpeg.is_some() && self.preferences.container != "webm",
             Some(embedding.x + COLUMN),
         );
-        winui::etched_h(&p, embedding.x, embedding.y + 89.0, COLUMN);
+        let process = options && ffmpeg.is_some();
+        winui::checkbox_until(
+            ui,
+            embedding + egui::vec2(0.0, 87.0),
+            &mut self.preferences.embed_metadata,
+            "Media metadata",
+            process,
+            Some(embedding.x + 171.0),
+        );
+        let can_embed_info =
+            process && self.preferences.container == "mkv" && self.sound_only() != Some(true);
+        winui::checkbox_until(
+            ui,
+            embedding + egui::vec2(180.0, 87.0),
+            &mut self.preferences.embed_info_json,
+            "Info JSON (MKV only)",
+            can_embed_info,
+            Some(embedding.x + COLUMN),
+        );
+        repair_policy(
+            ui,
+            embedding + egui::vec2(0.0, 115.0),
+            COLUMN,
+            &mut self.preferences.fixup,
+            process,
+        );
+        if wide {
+            let status = if ffmpeg.is_some() {
+                crate::i18n::t("FFmpeg is available")
+            } else {
+                crate::i18n::t("FFmpeg is required")
+            };
+            winui::fit(
+                ui,
+                &p,
+                format.x,
+                format.y + 132.0,
+                status,
+                winui::MUTED(),
+                format.x + COLUMN,
+                "ffmpeg-status",
+            );
+        }
         self.save_card(
             ui,
-            embedding + egui::vec2(0.0, 100.0),
+            pos2(o.x + LEFT, embedding.y + 164.0),
             options,
             ffmpeg.is_some(),
         );
@@ -1617,8 +1688,7 @@ impl VideoDialog {
     }
 
     fn format_card(&mut self, ui: &mut Ui, o: Pos2, enabled: bool) {
-        let p = ui.painter().clone();
-        section(&p, o, "Format", enabled);
+        crate::options::group(ui, o, -9.0, 7.0, COLUMN + 18.0, 94.0, "Video format");
         option_label(ui, o, 46.0, "Container", enabled);
         option_label(ui, o, 82.0, "Codec", enabled);
         let containers = ["Matroska (MKV)", "MPEG-4 (MP4)", "WebM"];
@@ -1687,13 +1757,26 @@ impl VideoDialog {
             return true;
         }
 
-        section(&p, o, "Quality", true);
+        let expanded = enabled && self.advanced;
+        crate::options::group(
+            ui,
+            o,
+            -9.0,
+            7.0,
+            if expanded {
+                RIGHT - LEFT + 18.0
+            } else {
+                COLUMN + 18.0
+            },
+            if expanded { detail_height - 7.0 } else { 259.0 },
+            "Quality",
+        );
         let shown = crate::i18n::mark("Show all formats");
         let x = (COLUMN - winui::text_width(&p, crate::i18n::t(shown)) - 23.0).max(76.0);
         let before = self.advanced;
         winui::checkbox_until(
             ui,
-            pos2(o.x + x, o.y),
+            pos2(o.x + x, o.y + 14.0),
             &mut self.advanced,
             shown,
             enabled,
@@ -1744,7 +1827,7 @@ impl VideoDialog {
     }
 
     fn quality_list(&mut self, ui: &mut Ui, o: Pos2, enabled: bool) {
-        let bounds = r(o, 0.0, 24.0, COLUMN, 280.0);
+        let bounds = r(o, 0.0, 37.0, COLUMN, 220.0);
         let choices = self
             .video
             .as_ref()
@@ -2045,7 +2128,7 @@ impl VideoDialog {
 
     fn save_card(&mut self, ui: &mut Ui, o: Pos2, enabled: bool, ffmpeg: bool) {
         let p = ui.painter().clone();
-        section(&p, o, "Save", true);
+        crate::options::group(ui, o, -9.0, 7.0, RIGHT - LEFT + 18.0, 55.0, "Destination");
         let show_list = enabled;
         let enabled =
             enabled || (!self.use_config && self.lookup.is_none() && self.install.is_none());
@@ -2079,19 +2162,20 @@ impl VideoDialog {
         if let Some(folder) = winui::picked(ui.ctx(), "video-folder") {
             self.folder = folder.display().to_string();
         }
-        let field = r(o, FIELD, 63.0, COLUMN - FIELD, 28.0);
+        let o = o + egui::vec2(COLUMN + 20.0, 0.0);
+        let field = r(o, FIELD, 25.0, COLUMN - FIELD, 28.0);
         if show_list && let Some(list) = &mut self.list {
-            option_label(ui, o, 81.0, "Quality", enabled);
+            option_label(ui, o, 43.0, "Quality", enabled);
             ui.add_enabled_ui(enabled, |ui| list.quality_row(ui, field, ffmpeg));
         } else {
-            option_label(ui, o, 81.0, "File name", enabled);
+            option_label(ui, o, 43.0, "File name", enabled);
             let edit = winui::edit(ui, field, &mut self.name, enabled, false);
             self.name_edited |= edit.changed();
             if self.name.is_empty() && !edit.has_focus() {
                 text(
                     &p,
                     o.x + FIELD + 10.0,
-                    o.y + 81.0,
+                    o.y + 43.0,
                     crate::i18n::t("Uses the video title if left empty"),
                     winui::MUTED(),
                 );
@@ -2109,7 +2193,7 @@ impl VideoDialog {
     ) -> Outcome<()> {
         let p = ui.painter().clone();
         let top = viewport - FOOTER;
-        let y = top + 15.0;
+        let y = top + 10.0;
         dialog_footer(&p, o, top, WIDTH, FOOTER);
         let [now, later, cancel] = winui::buttons_to_right(
             &p,
@@ -2236,7 +2320,7 @@ impl VideoDialog {
         };
         winui::text_right(
             ui.painter(),
-            o.x + COLUMN - 118.0,
+            o.x + COLUMN - 212.0,
             o.y + 43.0,
             crate::i18n::t("Languages"),
             if on {
@@ -2247,7 +2331,7 @@ impl VideoDialog {
         );
         if let Some(i) = winui::combo_light(
             ui,
-            r(o, COLUMN - 110.0, 25.0, 110.0, 28.0),
+            r(o, COLUMN - 204.0, 25.0, 204.0, 28.0),
             &shown,
             if enabled {
                 pick.min(shown.len().saturating_sub(1))
@@ -2274,7 +2358,7 @@ impl VideoDialog {
             // i18n: checkbox in Download video: subtitles go inside the video file instead of a separate .srt file beside it
             "Subtitles",
             chosen && ffmpeg && holds,
-            Some(o.x + COLUMN - 185.0),
+            Some(o.x + 98.0),
         );
         let resp = winui::why_disabled(
             resp,
@@ -2294,18 +2378,31 @@ impl VideoDialog {
     }
 }
 
-pub(crate) fn section(p: &egui::Painter, o: Pos2, title: &str, enabled: bool) {
-    winui::text_font(
-        p,
-        winui::tahoma_bold(),
-        o.x,
-        o.y + 12.0,
-        crate::i18n::t(title),
-        if enabled {
-            winui::TEXT()
-        } else {
-            winui::TEXT_DISABLED()
-        },
+pub(crate) fn repair_policy(ui: &mut Ui, o: Pos2, width: f32, policy: &mut usize, enabled: bool) {
+    option_label(ui, o, 18.0, "File repair", enabled);
+    let modes = [
+        crate::i18n::t("Automatic"),
+        crate::i18n::t("Always check"),
+        crate::i18n::t("Warn only"),
+        crate::i18n::t("Off"),
+    ];
+    if let Some(index) = winui::combo_light(
+        ui,
+        r(o, FIELD, 0.0, width - FIELD, 27.0),
+        &modes,
+        (*policy).min(modes.len() - 1),
+        enabled,
+        "ffmpeg-repair",
+    ) {
+        *policy = index;
+    }
+    winui::full_on_hover(
+        ui,
+        r(o, 0.0, 0.0, FIELD - 4.0, 27.0),
+        "repair-help",
+        crate::i18n::t(
+            "Automatic fixes known media issues when possible. Always check also checks existing files.",
+        ),
     );
 }
 
