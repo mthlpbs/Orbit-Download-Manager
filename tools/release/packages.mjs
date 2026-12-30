@@ -103,7 +103,13 @@ export async function submit(version, files) {
   const existing = await api(upstream + "/pulls?head=" + encodeURIComponent(head));
   if (existing.length) return console.log(existing[0].html_url);
   const base = (await api(upstream)).default_branch;
-  const parent = await api(upstream + "/commits/" + base);
+  // Creating a fork ref from upstream HEAD can import workflow changes and require
+  // extra token permissions. Use the fork's own tip only when it is an ancestor.
+  const parent = await api(fork + "/commits/" + base);
+  const comparison = await api(upstream + "/compare/" + parent.sha + "..." + base + "?per_page=1");
+  if (!["ahead", "identical"].includes(comparison.status)) {
+    throw Error("WinGet fork contains commits outside upstream. Review its " + base + " branch before submitting.");
+  }
   const title = "New version: " + id + " version " + version;
   const tree = Object.entries(files).map(([name, content]) => ({
     path: dir + "/" + name, mode: "100644", type: "blob", content

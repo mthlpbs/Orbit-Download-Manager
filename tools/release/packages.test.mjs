@@ -78,3 +78,33 @@ test("offline export verifies the release and writes exactly the three WinGet ma
   writeFileSync(join(cwd, "dist", "OrbitDownloadManager-26.01.02-setup.exe"), "tampered");
   assert.throws(run, /Checksum mismatch/);
 });
+
+test("WinGet branches from the fork without importing upstream workflow changes", async t => {
+  const requests = [];
+  let status = "diverged";
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const path = url.slice("https://api.github.com/".length);
+    if (options.method === "POST") requests.push([path, JSON.parse(options.body)]);
+    if (path.includes("/contents/") || path.includes("/git/ref/")) return new Response(null, {status: 404});
+    if (path === "user") return Response.json({login: "example"});
+    if (path.includes("/pulls?")) return Response.json([]);
+    if (path === "repos/microsoft/winget-pkgs") return Response.json({default_branch: "master"});
+    if (path === "repos/example/winget-pkgs/commits/master") {
+      return Response.json({sha: "fork-tip", commit: {tree: {sha: "fork-tree"}}});
+    }
+    if (path === "repos/microsoft/winget-pkgs/compare/fork-tip...master?per_page=1") return Response.json({status});
+    if (path.endsWith("/git/trees")) return Response.json({sha: "tree"});
+    if (path.endsWith("/git/commits")) return Response.json({sha: "commit"});
+    if (path.endsWith("/git/refs")) return Response.json({});
+    if (path.endsWith("/pulls")) return Response.json({html_url: "submitted"});
+    assert.fail(path);
+  });
+  await assert.rejects(submit("26.01.02", {}), /outside upstream/);
+  assert.equal(requests.length, 0);
+  status = "ahead";
+  await submit("26.01.02", {"orbit.yaml": "manifest"});
+  assert.equal(requests[0][1].base_tree, "fork-tree");
+  assert.deepEqual(requests[1][1].parents, ["fork-tip"]);
+  assert.equal(requests[2][1].ref, "refs/heads/orbit-26.01.02");
+  assert.equal(requests[3][1].head, "example:orbit-26.01.02");
+});
