@@ -1,4 +1,9 @@
 import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { packages, submit, updateBucket } from "./packages.mjs";
@@ -53,4 +58,23 @@ test("retries skip newer Scoop versions and existing WinGet PRs", async t => {
   await updateBucket({ version: "26.01.02" });
   await submit("26.01.02", {});
   assert.equal(replies.length, 0);
+});
+
+test("offline export verifies the release and writes exactly the three WinGet manifests", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "orbit-export-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const files = fixture([""]);
+  mkdirSync(join(cwd, "dist"));
+  for (const [name, data] of Object.entries(files)) writeFileSync(join(cwd, "dist", name), data);
+  const run = () => execFileSync(process.execPath, [
+    fileURLToPath(new URL("./packages.mjs", import.meta.url)), "export-winget"
+  ], { cwd, env: { ...process.env, TAG: "26.01.02", GH_TOKEN: "" }, stdio: "pipe" });
+  run();
+  const expected = packages("26.01.02", name => files[name]).winget;
+  assert.deepEqual(readdirSync(join(cwd, "winget")).sort(), Object.keys(expected).sort());
+  for (const [name, text] of Object.entries(expected)) {
+    assert.equal(readFileSync(join(cwd, "winget", name), "utf8"), text);
+  }
+  writeFileSync(join(cwd, "dist", "OrbitDownloadManager-26.01.02-setup.exe"), "tampered");
+  assert.throws(run, /Checksum mismatch/);
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const repo = "mthlpbs/Orbit-Download-Manager";
@@ -126,8 +126,11 @@ export async function submit(version, files) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mode = process.argv[2];
   const { scoop, winget } = packages(process.env.TAG, name => readFileSync("dist/" + name));
-  if (!process.env.GH_TOKEN) throw Error("Missing token for " + mode + ". See tools/release/README.md");
-  if (mode === "scoop") await updateBucket(scoop);
+  if (mode === "export-winget") {
+    mkdirSync("winget", { recursive: true });
+    for (const [name, contents] of Object.entries(winget)) writeFileSync("winget/" + name, contents);
+  } else if (!process.env.GH_TOKEN) throw Error("Missing token for " + mode + ". See tools/release/README.md");
+  else if (mode === "scoop") await updateBucket(scoop);
   else if (mode === "winget") await submit(scoop.version, winget);
-  else throw Error("Specify scoop or winget");
+  else throw Error("Specify scoop, winget or export-winget");
 }
